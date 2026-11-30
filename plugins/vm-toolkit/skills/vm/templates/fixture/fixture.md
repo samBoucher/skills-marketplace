@@ -4,9 +4,10 @@ description: <What it is and when it applies, as a skill's description: an agent
 url: <where it is, if it has one: https://lab-dvls.example.local/dvls>
 products: <the products it is for, space-separated: rdm console>
 access: <read-only | scratch> (read-only: use it, never change, add or delete anything in it; scratch: may change it)
+secrets: <the credentials it needs, by name: USERNAME PASSWORD; a person saves each with vmt fixture secret @NAME@ <KEY>>
 ---
 <!-- A test fixture kept on this machine only (vmt fixture). Agents read this file: never put a secret in it.
-Credentials go in secrets.env, next to it; an agent types one with app type --secret @NAME@.<KEY>. -->
+Credentials are in the Keychain (vmt fixture secret @NAME@ <KEY>); an agent types one with app type --secret @NAME@.<KEY>. -->
 
 # @NAME@
 

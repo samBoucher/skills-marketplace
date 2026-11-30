@@ -131,15 +131,17 @@ and the list shows only the descriptions; read the whole of the one that applies
   `bash $V/vmt fixture list [--product <p>]` (MCP: `vm_fixtures`; its server's instructions list them too). Decide from
   each description whether it applies, then `vmt fixture show <name>` for how to use it.
 - `access: read-only` means use it, never change, add or delete anything in it; `scratch` may be changed.
-- `secrets.env` (`KEY=value`, mode 600) holds the credentials. Never read, print or copy it, and never ask the person
-  for a value in the conversation: `vmt guest <vm dir> app type --secret <name>.<KEY>` (MCP: `vm_type`'s `secret`) types
-  it into the focused field in the guest; the value is never printed, logged or passed as an argument. Click the field
-  first, as for any `type`.
+- Credentials are in the person's login Keychain, named in the frontmatter (`secrets: USERNAME PASSWORD`); the list
+  says which are set. Type one with `vmt guest <vm dir> app type --secret <name>.<KEY>` (MCP: `vm_type`'s `secret`)
+  into the field you clicked: `vmt` reads it and types it, and you only see `typed <name>.<KEY>`. Never read one
+  yourself (`security find-generic-password`, a `secrets.env`), never print it, and never ask for a value in the
+  conversation. One not set: ask the person to run `vmt fixture secret <name> <KEY>` (you may run it for them: a
+  dialog asks them for the value, and you see only `saved`).
 - A new one (the person says "save this server for testing"): `bash $V/vmt fixture new <name>`, fill `fixture.md` with
   them (check the URL answers from this Mac). The `description` is all another agent sees: say what it is and when it
-  applies, as a skill's description does. Let the person fill `secrets.env` themselves (`open -e <path>`).
+  applies, as a skill's description does. Then `vmt fixture secret <name> <KEY>` for each credential.
 - Is it reachable from the guest? Rename its `check.ps1.example` to `check.ps1` (the URL in it), then
-  `vmt apply <vm dir> --fixture <name>`: the folder (`secrets.env` too) goes to `C:\factory\fixtures\<name>` and its
+  `vmt apply <vm dir> --fixture <name>`: the folder goes to `C:\factory\fixtures\<name>` and its
   `check.ps1`, then `apply.ps1`, run there. An internal server needs the Mac on the office network or VPN.
 
 ## Other agents: the MCP server
