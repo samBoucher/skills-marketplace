@@ -39,6 +39,17 @@
       },
       "source": "./plugins/weekly-update",
       "category": "productivity"
+    },
+    {
+      "name": "release-backport",
+      "description": "[EXPERIMENTAL] Backports merged commits or PRs to one or more release branches: one cherry-pick per commit, dry-run first, conflicts traced to their cause, built and tested, pushed on the user's go-ahead, Jira fix versions updated",
+      "version": "0.1.0",
+      "author": {
+        "name": "Xavier Fortin",
+        "email": "xfortin@devolutions.net"
+      },
+      "source": "./plugins/release-backport",
+      "category": "development"
     }
   ]
 }

@@ -1,0 +1,12 @@
+{
+  "name": "release-backport",
+  "version": "0.1.0",
+  "description": "[EXPERIMENTAL] Backports merged commits or PRs to one or more release branches: one cherry-pick (-x) per commit in a throwaway worktree, dry-run first, conflicts traced to the master commits that caused them, built and tested, pushed on the user's go-ahead, Jira fix versions moved to the release's next version",
+  "author": {
+    "name": "Xavier Fortin",
+    "url": "https://github.com/xfortin-devolutions/skills-marketplace"
+  },
+  "homepage": "https://github.com/xfortin-devolutions/skills-marketplace",
+  "repository": "https://github.com/xfortin-devolutions/skills-marketplace",
+  "keywords": ["development", "git", "cherry-pick", "backport", "jira", "experimental"]
+}
