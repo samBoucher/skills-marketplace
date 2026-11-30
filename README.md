@@ -11,9 +11,10 @@ its folder and its entry in `.claude-plugin/marketplace.json`.
 /plugin install vm-toolkit@xfortin-skills-marketplace
 /plugin install factory-toolkit@xfortin-skills-marketplace
 /plugin install weekly-update@xfortin-skills-marketplace
+/plugin install release-backport@xfortin-skills-marketplace
 ```
 
-`factory-toolkit` needs `vm-toolkit`; `vm-toolkit` works on its own.
+`factory-toolkit` needs `vm-toolkit`; the others work on their own.
 
 Restart Claude Code. The repository is private: you need read access to it.
 
@@ -57,7 +58,19 @@ blind exploratory QA that tours the change and re-tries its findings on the base
   each run's pipeline, what the running agent is doing, the builder's changes, QA screenshots as they're taken.
 - **Per machine:** `~/.factory/config.sh` (budget overrides, the size table), on top of vm-toolkit's.
 
-Requirements: macOS on Apple silicon, QEMU, `claude`, `git`, `jq`, `perl`, `python3`; a Windows 11 ARM64 ISO for the
+### release-backport (0.x, experimental)
+
+The `backport` skill: give it merged commits or PRs and the versions to backport them to (`#24914 to 2027.1`), and it
+cherry-picks each one on its own (`-x`) in a throwaway worktree beside the repo, dry-run first. It names the master
+commits behind a conflict (most are master-only neighbours or a CI reordering, not a dependency), builds and tests, and
+pushes only once the user says so. Then it moves each ticket's Jira fix version from master's next line to the release's
+earliest unreleased version. It can also list your master commits a release branch still lacks.
+
+- **Scripts:** `missing.sh` (what a release branch lacks), `pick.sh` (dry-run or apply).
+- **Per repo:** how to build and test, and its CI quirks, in
+  [`references/`](plugins/release-backport/skills/backport/references/) (today `devolutions-rdm.md`).
+
+Requirements for factory-toolkit and vm-toolkit: macOS on Apple silicon, QEMU, `claude`, `git`, `jq`, `perl`, `python3`; a Windows 11 ARM64 ISO for the
 golden image.
 
 ### weekly-update (0.x, experimental)
