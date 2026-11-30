@@ -30,6 +30,8 @@ case "$1" in
       *) echo "VM_IMAGE=checkpoints/$3.qcow2" >> "$2/guest.conf"; echo "checkpoint $3" ;;
     esac ;;
   up) echo "slot 1: SSH 127.0.0.1:2231" ;;
+  fixture) [ "$2" = list ] && [ -f "$FAKE_ROOT/fixtures" ] && { echo "- hyrule: A DVLS instance. Use for DVLS tests."; exit 0; }
+           echo "fake: $*" ;;
   alive) exit 1 ;;
   list) ;;
   guest)
@@ -162,6 +164,22 @@ def main():
         calls = open(log).read().splitlines()
         check("vm_caption passes keep as --keep", f"guest {d} app caption Frozen: waiting 20 s --keep" in calls, True)
         check("vm_drag maps to app drag from, to", f"guest {d} app drag 445 355 428 378" in calls, True)
+
+        r = session(("vm_type", {"name": "my-worktree", "secret": "hyrule.PASSWORD"}),
+                    ("vm_type", {"name": "my-worktree", "text": "a", "secret": "hyrule.PASSWORD"}),
+                    ("vm_apply", {"name": "my-worktree", "fixture": "hyrule"}),
+                    ("vm_fixtures", {}), ("vm_fixtures", {"fixture": "hyrule"}))
+        calls = open(log).read().splitlines()
+        check("vm_type's secret maps to app type --secret", f"guest {d} app type --secret hyrule.PASSWORD" in calls, True)
+        check("vm_type with text and secret is refused", r[2]["result"]["isError"], True)
+        check("vm_apply's fixture maps to apply --fixture", f"apply {d} --fixture hyrule" in calls, True)
+        check("vm_fixtures lists, or shows one", ("fixture list" in calls, "fixture show hyrule" in calls), (True, True))
+        session(("vm_fixtures", {"product": "rdm"}))
+        check("vm_fixtures filters by product", "fixture list --product rdm" in open(log).read().splitlines(), True)
+        check("no fixtures, nothing in the instructions", "Fixtures on this machine" in session()[0]["result"]["instructions"], False)
+        open(os.path.join(root, "fixtures"), "w").close()
+        check("the instructions list the fixtures, as skills are listed",
+              "- hyrule: A DVLS instance. Use for DVLS tests." in session()[0]["result"]["instructions"], True)
 
         open(os.path.join(root, "red"), "w").close()
         r = session(("vm_build", {"name": "my-worktree"}))

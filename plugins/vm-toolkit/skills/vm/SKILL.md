@@ -42,6 +42,7 @@ the one this skill bundles for the repo in `projects/<project>/` (today `devolut
 | "keep this sign-in / setup for the next VMs", "start QA from the dev's VM" | **checkpoints** |
 | "which checkpoints are there", "clean up the checkpoints" | `bash $V/vmt checkpoint list`, `… rm <name>...` |
 | "record a demo", "make a video of it" | **use a VM**, step 5 |
+| a test needs a server, a data source or an account; "save this server / these credentials for testing" | **fixtures** |
 | "clean up the VMs", "what's taking the disk", "a dashboard" | `bash $V/vmt dashboard` (start it in the background: it serves until stopped), then give the person http://vms.localhost:8766/; `vmt dashboard stop` when they're done |
 
 ## Use a VM
@@ -86,7 +87,8 @@ the one this skill bundles for the repo in `projects/<project>/` (today `devolut
    recording ends at its limit or with the VM; `stop` then
    still reports it. Needs ffmpeg (`brew install ffmpeg`) and a VM started by 0.3.0 or later (else down and up).
 6. Test data or a resource the app reads at startup: `vmt apply <vm dir> <folder> [<guest folder>]` before launching
-   (copies it, runs its `check.ps1`, then `apply.ps1`, with `$Dir` set).
+   (copies it, runs its `check.ps1`, then `apply.ps1`, with `$Dir` set). A server or an account to test against: a
+   **fixture** (below).
 7. `bash $V/vmt down <vm dir>` when done. The folder stays; `vmt up` boots a fresh clone from it.
 
 A screenshot is evidence of what the app does; a build log is evidence of what compiles. Say which you have.
@@ -118,13 +120,35 @@ checkpoint is built on it. Agents never delete one: say which can go and let the
 clicks). VM folders go with `vmt rm <vm dir>...` (refused while the VM runs). The golden image can't be compacted while
 checkpoints exist.
 
+## fixtures
+
+A test that needs something outside the VM (a DVLS instance, a data source, an account) uses a **fixture**: one this
+machine keeps in `~/.vm-toolkit/fixtures/<name>/` (`VM_FIXTURES`), never in a repo, so its credentials never reach one.
+They work like skills: each `fixture.md` starts with frontmatter (`name`, `description`, `url`, `products`, `access`),
+and the list shows only the descriptions; read the whole of the one that applies.
+
+- Whenever a test needs a server, a data source or an account, before asking the person:
+  `bash $V/vmt fixture list [--product <p>]` (MCP: `vm_fixtures`; its server's instructions list them too). Decide from
+  each description whether it applies, then `vmt fixture show <name>` for how to use it.
+- `access: read-only` means use it, never change, add or delete anything in it; `scratch` may be changed.
+- `secrets.env` (`KEY=value`, mode 600) holds the credentials. Never read, print or copy it, and never ask the person
+  for a value in the conversation: `vmt guest <vm dir> app type --secret <name>.<KEY>` (MCP: `vm_type`'s `secret`) types
+  it into the focused field in the guest; the value is never printed, logged or passed as an argument. Click the field
+  first, as for any `type`.
+- A new one (the person says "save this server for testing"): `bash $V/vmt fixture new <name>`, fill `fixture.md` with
+  them (check the URL answers from this Mac). The `description` is all another agent sees: say what it is and when it
+  applies, as a skill's description does. Let the person fill `secrets.env` themselves (`open -e <path>`).
+- Is it reachable from the guest? Rename its `check.ps1.example` to `check.ps1` (the URL in it), then
+  `vmt apply <vm dir> --fixture <name>`: the folder (`secrets.env` too) goes to `C:\factory\fixtures\<name>` and its
+  `check.ps1`, then `apply.ps1`, run there. An internal server needs the Mac on the office network or VPN.
+
 ## Other agents: the MCP server
 
 The plugin declares an MCP server, `vm` (`mcp/server.py`, Python standard library only), with the same jobs as tools:
 `vm_products`, `vm_up` (`from_checkpoint`), `vm_build`, `vm_test`, `vm_run`, `vm_app_launch`, `vm_app_stop`,
 `vm_wait`, `vm_screenshot` (returns the image and its path; `highlight` regions to point at), `vm_click`, `vm_type`, `vm_key`, `vm_scroll`, `vm_drag`, `vm_record_start`,
 `vm_caption` (and its `highlight` and `say`), `vm_record_stop` (a demo video's path), `vm_apply`, `vm_show`,
-`vm_checkpoint`, `vm_checkpoints` (list, or one's note), `vm_list`, `vm_down`; none deletes a checkpoint. A named VM's
+`vm_checkpoint`, `vm_checkpoints` (list, or one's note), `vm_fixtures` (list, or one's use), `vm_list`, `vm_down`; none deletes a checkpoint. A named VM's
 folder is `<VM root>/mcp/<name>`. Claude Code gets it with the plugin; another harness (Codex, Cursor, a FleetView agent
 on another provider) adds `python3 -I <plugin dir>/mcp/server.py` as a stdio MCP server. It runs on the machine with
 the images: a client elsewhere gets screenshots, but `vm_show` opens the screen (TigerVNC, else Screen Sharing) on that
@@ -161,6 +185,7 @@ scripts on a VM (**use a VM**). The `rdm` and `console` definitions in `projects
 | A VM's clone disk, logs, screenshots, videos, settings (`guest.conf`) | its VM folder (`<VM root>/mcp/<name>/` for the MCP server's) |
 | Machine settings: VM root, CPUs, RAM, slots, idle minutes, `VM_HOST_BUILD` | `~/.vm-toolkit/config.sh` (`~/.factory/config.sh` is read first, for older setups) |
 | Product definitions | the repo's `.vm/`, else `projects/<project>/` in this skill |
+| Fixtures: servers and accounts to test against, and their credentials | `~/.vm-toolkit/fixtures/<name>/` (never in a repo) |
 | What is still missing | `GAPS.md` at the plugin's root |
 
 Credits: the `rdm-windows-vm-test` setup (QEMU Windows 11 ARM64, QMP driving, SMB share), changed to clone one VM per

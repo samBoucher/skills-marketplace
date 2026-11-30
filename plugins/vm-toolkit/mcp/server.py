@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 
-VERSION = "0.4.2"
+VERSION = "0.5.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 VMT = os.environ.get("VMT_BIN") or os.path.join(HERE, "..", "skills", "vm", "scripts", "vmt")
 LOG_TAIL = 80
@@ -26,7 +26,8 @@ test in it with vm_build / vm_test (in the guest, or on the host for a target th
 guest's desktop; vm_screenshot, vm_click, vm_type, vm_key, vm_scroll and vm_drag drive it (vm_wait while it loads), and vm_record_start / vm_caption /
 vm_record_stop make a demo video of it. A macOS VM only runs what this host built: the worktree is at
 /Volumes/My Shared Files/wt ($R), vm_run takes bash, Command is cmd in vm_key, and it has no tests. Exit meanings: green (0), red (1,
-the change), harness error (3, the VM or the share, not the change: retry or say so). vm_down when done. A VM not
+the change), harness error (3, the VM or the share, not the change: retry or say so). A test that needs a server or an
+account: vm_fixtures lists the ones this machine keeps; type their credentials with vm_type's secret, never ask for them. vm_down when done. A VM not
 started with keep powers off after some idle minutes; the next build, test or app command boots it again."""
 
 
@@ -198,7 +199,10 @@ def t_click(a):
 
 
 def t_type(a):
-    rc, out = vmt("guest", existing(a["name"]), "app", "type", a["text"])
+    if bool(a.get("text")) == bool(a.get("secret")):
+        raise ToolError("give text or secret, not both")
+    what = ["--secret", a["secret"]] if a.get("secret") else [a["text"]]
+    rc, out = vmt("guest", existing(a["name"]), "app", "type", *what)
     return text(out or "typed", rc != 0)
 
 
@@ -244,11 +248,35 @@ def t_caption(a):
 
 
 def t_apply(a):
+    if bool(a.get("folder")) == bool(a.get("fixture")):
+        raise ToolError("give folder or fixture, not both")
+    if a.get("fixture"):
+        rc, out = vmt("apply", existing(a["name"]), "--fixture", a["fixture"])
+        return text(out, rc != 0)
     args = ["apply", existing(a["name"]), os.path.abspath(os.path.expanduser(a["folder"]))]
     if a.get("guest_folder"):
         args.append(a["guest_folder"])
     rc, out = vmt(*args)
     return text(out, rc != 0)
+
+
+def t_fixtures(a):
+    if a.get("fixture"):
+        rc, out = vmt("fixture", "show", a["fixture"])
+    else:
+        rc, out = vmt("fixture", "list", *(["--product", a["product"]] if a.get("product") else []))
+    return text(out, rc != 0)
+
+
+def fixtures_listing():
+    """The fixtures on this machine, for the server's instructions, as a harness lists its skills: an agent sees each
+    one's description and reads the one its test needs (vm_fixtures). Nothing when there are none."""
+    rc, out = vmt("fixture", "list")
+    if rc != 0 or not out.startswith("- "):
+        return ""
+    return ("\n\nFixtures on this machine: servers, data sources and accounts to test against, with their credentials. "
+            "When a test needs one whose description applies, read it with vm_fixtures (fixture) and use it; type its "
+            "credentials with vm_type's secret, never ask for them.\n" + out)
 
 
 def t_show(a):
@@ -347,7 +375,11 @@ TOOLS = {
                  {"name": NAME, "x": {"type": "integer"}, "y": {"type": "integer"},
                   "button": {"type": "string", "enum": ["left", "right", "double"]}},
                  ["name", "x", "y"], t_click),
-    "vm_type": ("Type text (US keyboard layout).", {"name": NAME, "text": {"type": "string"}}, ["name", "text"], t_type),
+    "vm_type": ("Type text (US keyboard layout), or a fixture's credential (secret) without seeing it.",
+                {"name": NAME, "text": {"type": "string"},
+                 "secret": {"type": "string", "description": "<fixture>.<KEY> instead of text, e.g. hyrule.PASSWORD "
+                            "(vm_fixtures): typed from this machine's fixture, never shown or logged."}},
+                ["name"], t_type),
     "vm_key": ("Press keys or combos in order, e.g. [\"ctrl-n\"], [\"tab\", \"ret\"], [\"alt-f4\"].",
                {"name": NAME, "keys": {"type": "array", "items": {"type": "string"}}}, ["name", "keys"], t_key),
     "vm_scroll": ("Scroll the wheel at a screenshot pixel; amount > 0 scrolls down, < 0 up.",
@@ -397,8 +429,19 @@ TOOLS = {
     "vm_apply": ("Put a setup folder (test data, settings, a resource) into the guest before launching the app: copies it, "
                  "then runs its check.ps1 and apply.ps1 if it has them ($Dir is the guest folder).",
                  {"name": NAME, "folder": {"type": "string", "description": "Local folder."},
-                  "guest_folder": {"type": "string", "description": "Default C:\\factory\\setup\\<folder name>."}},
-                 ["name", "folder"], t_apply),
+                  "guest_folder": {"type": "string", "description": "Default C:\\factory\\setup\\<folder name>."},
+                  "fixture": {"type": "string", "description": "A fixture's name (vm_fixtures) instead of folder: its "
+                              "folder goes to C:\\factory\\fixtures\\<name>, and its check.ps1 says whether the VM "
+                              "reaches it."}},
+                 ["name"], t_apply),
+    "vm_fixtures": ("The test fixtures this machine keeps (never in a repo), listed like skills: servers, data sources "
+                    "and accounts a VM can use, each with a description that says when it applies, its products, "
+                    "access, URL and the names of its credentials. With fixture, the whole of one: how to use it. "
+                    "Credentials are never shown: vm_type's secret types one in the guest. Read-only unless "
+                    "the fixture says scratch.",
+                    {"fixture": {"type": "string", "description": "One fixture's name: read it before using it."},
+                     "product": {"type": "string", "description": "List only the ones for this product (rdm, console)."}},
+                    [], t_fixtures),
     "vm_show": ("Open the VM's screen (TigerVNC with a shared clipboard, else Screen Sharing) on the machine running this server (for a person there; a remote "
                 "client sees nothing). A macOS VM shares its clipboard with that machine's from then on, in any viewer, "
                 "until it goes down: only show a VM to a person who will work in it.", {"name": NAME}, ["name"], t_show),
@@ -439,9 +482,10 @@ def handle(msg):
         return None  # a notification (notifications/initialized, cancelled): nothing to answer
     try:
         if method == "initialize":
+            instructions = INSTRUCTIONS + fixtures_listing()
             client = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
             result = {"protocolVersion": client, "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "vm-toolkit", "version": VERSION}, "instructions": INSTRUCTIONS}
+                      "serverInfo": {"name": "vm-toolkit", "version": VERSION}, "instructions": instructions}
         elif method == "ping":
             result = {}
         elif method == "tools/list":

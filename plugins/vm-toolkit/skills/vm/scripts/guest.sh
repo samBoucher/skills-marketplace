@@ -8,6 +8,7 @@
 #   guest.sh <vm run dir> info                          the guest's OS and SDK versions, and the Mac's when it builds
 #                                                       there (for a verification record)
 #   guest.sh <vm run dir> app launch | wait <s> | shot [<highlight>] | click <x> <y> [right|double] | type <text> |
+#                         type --secret <fixture>.<KEY> (a fixture's credential, never printed: lib/fixtures.sh) |
 #                         key <combo>... | scroll <x> <y> <n> | drag <x1> <y1> <x2> <y2> | stop   the builder's app, at
 #                                                       any point while it works (not QA): launch (re)starts the build
 #                                                       in the desktop session, shot saves a screenshot under
@@ -38,7 +39,8 @@
 set -u
 X=$(cd "$(dirname "$0")" && pwd)
 . "$X/lib/timebox.sh"
-usage() { sed -n '3,28p' "$0" >&2; exit 2; }
+. "$X/lib/fixtures.sh"
+usage() { sed -n '3,29p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 D=$1 CMD=$2
 shift 2
@@ -193,7 +195,14 @@ case "$CMD" in
         [ ${#regions[@]} -eq 0 ] && exit 0
         p=$(python3 "$X/vm/highlight.py" "$D/app/shot-$n.png" "$D/app/highlight-$n.png" "${regions[@]}") || exit
         echo "highlighted $p" ;;
-      click|type|key|scroll|drag)
+      type)
+        [ $# -ge 1 ] || usage
+        [ "$1" = --secret ] || exec python3 "$X/vm/vm.py" type "$@"
+        [ $# -eq 2 ] || usage
+        # Through a pipe: the value is never in an argument list, a log or this command's output.
+        s=$(fx_secret "$2") || exit
+        printf %s "$s" | python3 "$X/vm/vm.py" type - && echo "typed $2" ;;
+      click|key|scroll|drag)
         [ $# -ge 1 ] || usage
         python3 "$X/vm/vm.py" "$sub" "$@" ;;
       stop) : > "$D/app.running"; app_stop; echo "stopped" ;;
