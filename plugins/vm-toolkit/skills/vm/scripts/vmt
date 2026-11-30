@@ -22,6 +22,12 @@
 #                                        | run '<command>' (PowerShell; bash on macOS) | info
 #   vmt apply <vm dir> <folder> [<guest folder>]   puts a setup folder in the VM (scripts/apply.sh); the guest folder
 #                                        defaults to C:\factory\setup\<folder name>
+#   vmt apply <vm dir> --fixture <name>  the same with a fixture's folder, in C:\factory\fixtures\<name>
+#   vmt fixture list [--product <p>] | show <name> | new <name>
+#                                        test fixtures kept on this machine, never in a repo (~/.vm-toolkit/fixtures/):
+#                                        a server or an account and its credentials (lib/fixtures.sh). Listed like
+#                                        skills: a name and a description that says when it applies; show reads one.
+#                                        Secrets are never printed: app type --secret <name>.<KEY> types one in the guest
 #   vmt env|alive|show <vm dir>          vmctl.sh's: export lines, running?, open the screen on this Mac
 #   vmt down <vm dir> [--keep-disk]      power off and free the slot
 #   vmt rm <vm dir>...                   deletes VM folders whose VM is down (screenshots, videos, logs, a kept disk);
@@ -49,6 +55,7 @@ VMT_DIR=$(cd "$X/.." && pwd)
 . "$X/lib/config.sh"
 . "$X/lib/products.sh"
 . "$X/lib/checkpoints.sh"
+. "$X/lib/fixtures.sh"
 die() { echo "vmt: $*" >&2; exit 1; }
 usage() { sed -n '2,/^# Machine settings/p' "$0" >&2; exit 2; }
 
@@ -201,12 +208,17 @@ case "$cmd" in
     fi
     exec "$X/lib/lease.sh" "$X/vm/vmctl.sh" "$D" "$WORKTREE" - "$X/guest.sh" "$D" "$@" ;;
   apply)
-    D=${1:-} src=${2:-}
+    D=${1:-} src=${2:-} g=${3:-}
+    if [ "$src" = --fixture ]; then
+      fx_name_ok "$g" || usage
+      src=$(fx_dir "$g") g="C:\\factory\\fixtures\\$g"
+      [ -f "$src/fixture.md" ] || die "no fixture $(basename "$src") on this machine (vmt fixture list)"
+    fi
     [ -n "$D" ] && [ -d "$src" ] || usage
     vm_conf "$D"
     "$X/vm/vmctl.sh" alive "$D" || die "the VM of $D is down: vmt up $D"
     eval "$("$X/vm/vmctl.sh" env "$D")"
-    g=${3:-"C:\\factory\\setup\\$(basename "$src")"}
+    g=${g:-"C:\\factory\\setup\\$(basename "$src")"}
     "$X/apply.sh" "$src" "$g"
     rc=$?
     case $rc in 0) echo "in place: $g" ;; 2) echo "could not copy $src into the guest" ;; 3) echo "apply.ps1 failed in the guest" ;; 4) echo "check.ps1 failed: the resource is not reachable from the guest" ;; esac
@@ -290,6 +302,13 @@ except ValueError: print("")' "$1"; }
         done
         vm_conf "$D"
         ck_take "$(cd "$D" && pwd)" "$N" "$note" "$resume" "$force" ;;
+    esac ;;
+  fixture)
+    case "${1:-}" in
+      list) shift; fx_list "$@" ;;
+      show) fx_show "${2:-}" ;;
+      new) fx_new "${2:-}" ;;
+      *) usage ;;
     esac ;;
   root) echo "$VM_ROOT" ;;
   voice) exec "$X/vm/voice.sh" "$@" ;;

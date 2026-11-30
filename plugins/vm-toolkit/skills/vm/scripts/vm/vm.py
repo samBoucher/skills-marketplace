@@ -5,7 +5,7 @@
   vm.py click X Y [right|double]  click at screenshot pixel X,Y
   vm.py move X Y
   vm.py drag X1 Y1 X2 Y2          press at X1,Y1, move to X2,Y2 as a hand would, release (a tree's drag and drop)
-  vm.py type TEXT                 type text (US layout)
+  vm.py type TEXT | -             type text (US layout); - reads it from stdin
   vm.py key COMBO [COMBO...]      e.g. ctrl-n  ret  esc  tab  alt-f4  meta_l
   vm.py scroll X Y N              wheel at X,Y; N>0 down, N<0 up
   vm.py wait-ssh [SECONDS]        block until the guest's sshd answers (default 300 s)
@@ -256,7 +256,8 @@ def main():
             pause(0.03)
     elif op == "type":
         add_event({"input": "type"})  # input is a step: a narrated recording keeps it (record.py)
-        for c in " ".join(a):
+        # "-": the text from stdin (a fixture's secret: guest.sh type --secret), never in an argument list
+        for c in sys.stdin.read() if a == ["-"] else " ".join(a):
             mods, k = char_keys(c)
             press(q, mods, k)
     elif op == "key":
