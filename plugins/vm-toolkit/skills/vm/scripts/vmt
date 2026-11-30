@@ -28,6 +28,9 @@
 #                                        a server or an account and its credentials (lib/fixtures.sh). Listed like
 #                                        skills: a name and a description that says when it applies; show reads one.
 #                                        Secrets are never printed: app type --secret <name>.<KEY> types one in the guest
+#   vmt fixture secret <name> <KEY> [--stdin | --rm]
+#                                        a person saves a credential in the login Keychain (a dialog asks for it), or
+#                                        deletes it
 #   vmt env|alive|show <vm dir>          vmctl.sh's: export lines, running?, open the screen on this Mac
 #   vmt down <vm dir> [--keep-disk]      power off and free the slot
 #   vmt rm <vm dir>...                   deletes VM folders whose VM is down (screenshots, videos, logs, a kept disk);
@@ -308,6 +311,7 @@ except ValueError: print("")' "$1"; }
       list) shift; fx_list "$@" ;;
       show) fx_show "${2:-}" ;;
       new) fx_new "${2:-}" ;;
+      secret) shift; fx_set_secret "$@" ;;
       *) usage ;;
     esac ;;
   root) echo "$VM_ROOT" ;;
