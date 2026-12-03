@@ -5,6 +5,11 @@ if (-not (Test-Path $exe)) {
     throw "Not built yet: $exe"
 }
 Get-Process RemoteDesktopManager -ErrorAction SilentlyContinue | Stop-Process -Force
+# The Dev only menu (UI control demos, developer console) shows only on a machine named *DEVOLUTIONS*, else with this
+# override; the guest is a test machine, so turn it on. RDM reads it once at startup.
+$key = 'HKLM:\SOFTWARE\RemoteDesktopManager'
+if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
+Set-ItemProperty -Path $key -Name IsDevelopmentComputer -Value '1' -Type String
 $action = New-ScheduledTaskAction -Execute $exe -Argument '/NoSplashScreen' -WorkingDirectory (Split-Path $exe)
 $principal = New-ScheduledTaskPrincipal -UserId rdmtest -LogonType Interactive
 Register-ScheduledTask -TaskName VmRun -Action $action -Principal $principal -Force | Out-Null
