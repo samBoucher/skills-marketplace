@@ -123,6 +123,15 @@ ppm = open(png + ".ppm", "rb").read()
 check(ppm.startswith(b"P6\n8 4\n255\n") and ppm[-W * H * 3:][(W + 1) * 3:(W + 1) * 3 + 3] == b"\xff\x00\x00",
       "screendump writes a PPM in RGB, from the server's own pixel format")
 check(srv.updates == [0, 1], "the first update asks for the whole screen, later ones for what changed")
+check(not v.moved(), "nowhere to draw the pointer: nothing moved")
+v.at = lambda: (5, 1)
+check(v.moved(), "a pointer put somewhere is a change, though the server sends none")
+rgb = v.rgb()
+px = lambda x, y: tuple(rgb[(y * W + x) * 3:(y * W + x) * 3 + 3])
+check(px(5, 1) == (255, 255, 255) and px(6, 3) == (0, 0, 0) and px(4, 1) == (0, 0, 0) and px(1, 1) == (255, 0, 0),
+      f"draws an arrow, white-edged, its tip on the pointer, cut at the screen's edge: {px(5, 1)} {px(6, 3)}")
+check(not v.moved(), "drawn where it is: no change")
+v.at = lambda: None
 srv.hold = True
 t = time.monotonic()
 check(v.update(0.2) is False and 0.15 < time.monotonic() - t < 1, "a still screen: no answer within the wait is False")
@@ -152,9 +161,13 @@ def vmpy(*args):
 
 r = vmpy("shot", os.path.join(tmp, "a.png"))
 check(r.returncode == 0 and r.stdout.strip().endswith(f"{W}x{H}"), "shot: " + (r.stdout + r.stderr).strip())
+check(open(os.path.join(tmp, "a.png"), "rb").read() == data, "no pointer put yet: the screen without it")
 vmpy("click", "7", "3", "right")
 check(srv.events == [("ptr", 0, 7, 3), ("ptr", 4, 7, 3), ("ptr", 0, 7, 3)],
       f"a right click lands on the screenshot's pixel: {srv.events}")
+check(open(os.path.join(tmp, ".cursor")).read() == "7 3", "a click notes where it put the pointer")
+vmpy("shot", os.path.join(tmp, "b.png"))
+check(open(os.path.join(tmp, "b.png"), "rb").read() != data, "a screenshot after it shows the pointer")
 vmpy("click", "2", "1", "double")
 check([e[1] for e in srv.events] == [0, 1, 0, 1, 0] and all(e[2:] == (2, 1) for e in srv.events),
       f"a double click is two clicks: {srv.events}")

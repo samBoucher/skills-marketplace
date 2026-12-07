@@ -121,9 +121,10 @@ class Pace:
 
 def grab(q, path):
     """The screen as a PPM, or None when it has not changed since the last grab: a VNC server answers a request for what
-    changed only once something does, so no answer yet is that (vnc.py); QMP always gives the whole screen."""
+    changed only once something does, so no answer yet is that (vnc.py), unless the pointer it draws moved; QMP always
+    gives the whole screen."""
     if hasattr(q, "update"):
-        return q.ppm() if q.update(0) else None
+        return q.ppm() if q.update(0) or q.moved() else None
     q.cmd("screendump", {"filename": path, "format": "ppm"})
     with open(path, "rb") as f:
         return f.read()
