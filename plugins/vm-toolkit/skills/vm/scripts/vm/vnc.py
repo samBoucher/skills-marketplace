@@ -3,6 +3,12 @@ are Virtualization.framework's own VNC server (tart run --vnc-experimental, on 1
 
 Vnc(port, password) answers the few QMP commands vm.py and record.py send: screendump (PNG or PPM) and
 input-send-event (QMP's abs, btn and key events, with QEMU's key names). Standard library only.
+
+The guest's pointer is not in the framebuffer: Virtualization.framework gives it a hardware cursor, which its VNC
+server never says the position of, and sends the image of (the Cursor pseudo-encoding) only with the next change on
+the screen, if at all (checked on macOS 26: an I-beam over a still Terminal came seconds late or never, and nothing
+after a boot until the guest changed it). Its screens draw ARROW instead, where at() says the pointer is (vm.py: where
+it last put it): always an arrow, never a stale I-beam over a button.
 """
 import select
 import socket
@@ -27,6 +33,27 @@ KEYSYMS = {
 }
 KEYSYMS.update({f'f{i}': 0xffbe + i - 1 for i in range(1, 13)})
 BUTTONS = {'left': 1, 'middle': 2, 'right': 4, 'wheel-up': 8, 'wheel-down': 16}
+# macOS's arrow at a VM's scale, as (x, y, grey) from its tip: W white, B black
+ARROW = [(x, y, 255 if c == "W" else 0) for y, row in enumerate("""\
+W
+WW
+WBW
+WBBW
+WBBBW
+WBBBBW
+WBBBBBW
+WBBBBBBW
+WBBBBBBBW
+WBBBBBBBBW
+WBBBBBBBBBW
+WBBBBBBWWWWW
+WBBBWBBW
+WBBWWBBW
+WBW  WBBW
+WW   WBBW
+W     WBBW
+      WBBW
+       WW""".split("\n")) for x, c in enumerate(row) if c != " "]
 
 
 def keysym(qcode):
@@ -78,6 +105,8 @@ class Vnc:
         self.mask = 0
         self.x = self.y = 0
         self.full = self.pending = False
+        self.at = lambda: None  # where the pointer is, in pixels; None: not drawn
+        self.drawn = None  # where the last screen drew it
 
     def read(self, n):
         buf = bytearray()
@@ -139,10 +168,21 @@ class Vnc:
             else:
                 raise RuntimeError(f"VNC: unexpected message {t}")
 
+    def moved(self):
+        """Whether the pointer moved since the last screen: it is in no update the server sends."""
+        return self.at() != self.drawn
+
     def rgb(self):
         out = bytearray(self.w * self.h * 3)
         r, g, b = self.order
         out[0::3], out[1::3], out[2::3] = self.fb[r::4], self.fb[g::4], self.fb[b::4]
+        self.drawn = self.at()
+        if self.drawn:
+            px, py = self.drawn
+            for dx, dy, grey in ARROW:
+                if px + dx < self.w and py + dy < self.h:
+                    o = ((py + dy) * self.w + px + dx) * 3
+                    out[o:o + 3] = bytes((grey,) * 3)
         return out
 
     def ppm(self):

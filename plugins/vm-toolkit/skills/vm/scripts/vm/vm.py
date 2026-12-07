@@ -32,7 +32,7 @@ VNC_PASS_FILE = os.environ.get("VM_VNC_PASS_FILE")
 SIZE_CACHE = os.path.join(os.environ.get("VM_RUN_DIR") or VM_HOME, ".screen-size")
 # While record.py records: its start time and the events file captions and clicks go to.
 RECORDING = os.path.join(os.environ.get("VM_RUN_DIR") or VM_HOME, "recording")
-# Where the pointer was last put, so a recorded click glides there from it.
+# Where the pointer was last put, so a recorded click glides there from it, and a VNC-driven VM's screens draw it there.
 CURSOR = os.path.join(os.environ.get("VM_RUN_DIR") or VM_HOME, ".cursor")
 GLIDE_S = 0.5
 DRAG_S = 0.8  # a drag's move, start to drop
@@ -67,7 +67,9 @@ def connect():
     """The VM's control channel: QMP, or the VNC server of a VM that has no QMP (vnc.py answers the same commands)."""
     if VNC_PASS_FILE:
         import vnc
-        return vnc.Vnc(int(os.environ["VM_VNC_PORT"]), open(VNC_PASS_FILE).read().strip())
+        v = vnc.Vnc(int(os.environ["VM_VNC_PORT"]), open(VNC_PASS_FILE).read().strip())
+        v.at = pointer
+        return v
     return Qmp()
 
 
@@ -78,6 +80,8 @@ def png_size(path):
 
 
 def screen_size(q):
+    if hasattr(q, "w"):  # a VNC server says its size up front (and when it changes)
+        return q.w, q.h
     if os.path.exists(SIZE_CACHE):
         w, h = open(SIZE_CACHE).read().split()
         return int(w), int(h)
@@ -108,30 +112,42 @@ def abs_events(q, x, y):
             {"type": "abs", "data": {"axis": "y", "value": ay}}]
 
 
+def pointer():
+    """Where the pointer was last put (x, y), or None."""
+    try:
+        x, y = map(int, open(CURSOR).read().split())
+        return x, y
+    except (OSError, ValueError):
+        return None
+
+
+def put(q, x, y):
+    """The pointer to (x, y), noted in CURSOR at each step: a recorder on a VNC-driven VM draws it from there."""
+    q.events(abs_events(q, x, y))
+    with open(CURSOR + ".tmp", "w") as fh:
+        fh.write(f"{x} {y}")
+    os.replace(CURSOR + ".tmp", CURSOR)  # never half written when the recorder reads it
+
+
 def path(q, x0, y0, x, y, seconds, steps=24):
     """The pointer from (x0, y0) to (x, y) in seconds, eased: starts and lands slowly."""
     for i in range(1, steps):
         f = i / steps
         f = f * f * (3 - 2 * f)  # smoothstep
-        q.events(abs_events(q, round(x0 + (x - x0) * f), round(y0 + (y - y0) * f)))
+        put(q, round(x0 + (x - x0) * f), round(y0 + (y - y0) * f))
         pause(seconds / steps)
-    q.events(abs_events(q, x, y))
+    put(q, x, y)
 
 
 def glide(q, x, y):
     """Move the pointer to (x, y): while recording, along an eased path from where it was, as a hand would (a pointer
     that jumps reads as a robot in a demo); else at once."""
-    try:
-        x0, y0 = map(int, open(CURSOR).read().split())
-    except (OSError, ValueError):
-        x0, y0 = x, y
+    x0, y0 = pointer() or (x, y)
     if os.path.exists(RECORDING) and (x0, y0) != (x, y):
         path(q, x0, y0, x, y, GLIDE_S)
         pause(0.15)  # the beat before the click
     else:
-        q.events(abs_events(q, x, y))
-    with open(CURSOR, "w") as fh:
-        fh.write(f"{x} {y}")
+        put(q, x, y)
 
 
 def btn(button, down):
@@ -243,8 +259,6 @@ def main():
         pause(0.5)  # over the target long enough for it to show it accepts the drop
         add_event({"click": [x2, y2]})
         q.events([btn("left", False)])
-        with open(CURSOR, "w") as fh:
-            fh.write(f"{x2} {y2}")
     elif op == "scroll":
         x, y, n = int(a[0]), int(a[1]), int(a[2])
         add_event({"input": "scroll"})
