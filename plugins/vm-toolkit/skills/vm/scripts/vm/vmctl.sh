@@ -20,13 +20,14 @@
 # Sizing and limits come from the environment (lib/config.sh exports them; a caller like the factory may set its own);
 # VM_SHARE_CHECK, when set, is a file the shared worktree must contain (the target's sanity check); VM_TITLE names the
 # VM's window.
-# A guest OS folder holding a tart/ home (macOS: golden/macos-setup.sh) is driven by tart instead of QEMU: VM_IMAGE is
-# then a tart VM there (base, the golden one), each VM an APFS clone of it (instant, copy-on-write) run by tart with
-# Virtualization.framework, its screen and input on that framework's VNC server (vnc.py drives it), the worktree
-# mounted at /Volumes/My Shared Files/wt, SSH on the VM's own address. Apple allows two macOS VMs at once on a Mac, and
-# the kernel enforces it: VM_MAX is at most 2 there. A checkpoint of one (freeze) is its clone renamed ck-<name>, with
-# a marker checkpoints/<name>.tart; VM_IMAGE=checkpoints/<name>.tart clones it instead of base. Its clipboard is shared
-# with this Mac's only once a person shows it (tart_clipboard).
+# A guest OS folder holding a tart/ home (macOS: golden/macos-setup.sh; Linux: golden/linux-setup.sh, which also writes
+# guest.os) is driven by tart instead of QEMU: VM_IMAGE is then a tart VM there (base, the golden one), each VM an APFS
+# clone of it (instant, copy-on-write) run by tart with Virtualization.framework, its screen and input on that
+# framework's VNC server (vnc.py drives it), the worktree mounted at /Volumes/My Shared Files/wt (macOS) or /mnt/wt
+# (Linux, virtiofs tag wt: the image's fstab mounts it), SSH on the VM's own address. Apple allows two macOS VMs at once
+# on a Mac, and the kernel enforces it: VM_MAX is at most 2 there (not for Linux). A checkpoint of one (freeze) is its
+# clone renamed ck-<name>, with a marker checkpoints/<name>.tart; VM_IMAGE=checkpoints/<name>.tart clones it instead of
+# base. Its clipboard is shared with this Mac's only once a person shows it (tart_clipboard).
 # bash 3.2 compatible.
 set -u
 
@@ -44,13 +45,25 @@ VM_BOOT_MIN=${VM_BOOT_MIN:-10}
 VM_SLOT_WAIT_MIN=${VM_SLOT_WAIT_MIN:-120}
 TIGERVNC=${TIGERVNC:-/Applications/TigerVNC.app}
 BACKEND=qemu
+# TART_OS: the guest OS of a tart folder (macos unless its setup wrote another in guest.os)
+TART_OS=""
 if [ -d "$VM_HOME/tart" ]; then
   BACKEND=tart
+  TART_OS=$(cat "$VM_HOME/guest.os" 2> /dev/null || echo macos)
   [ "$VM_IMAGE" = base.qcow2 ] && VM_IMAGE=base
-  [ "$VM_MAX" -gt 2 ] && VM_MAX=2
-  # Smaller than a Windows VM: the Mac builds, and the guest only runs the app.
-  VM_CPUS=${VM_MACOS_CPUS:-4}
-  VM_MEM=${VM_MACOS_MEM:-8G}
+  # Smaller than a Windows VM: the Mac builds, and the guest only runs the app (and, on Linux, its tests).
+  if [ "$TART_OS" = linux ]; then
+    VM_CPUS=${VM_LINUX_CPUS:-4}
+    VM_MEM=${VM_LINUX_MEM:-8G}
+    TART_SETUP_DOC=references/vm-setup-linux.md
+    TART_SHARE=/mnt/wt
+  else
+    [ "$VM_MAX" -gt 2 ] && VM_MAX=2
+    VM_CPUS=${VM_MACOS_CPUS:-4}
+    VM_MEM=${VM_MACOS_MEM:-8G}
+    TART_SETUP_DOC=references/vm-setup-macos.md
+    TART_SHARE="/Volumes/My Shared Files/wt"
+  fi
   # tart prunes its caches when the disk runs low, after a clone: never behind a run's back.
   export TART_HOME=$VM_HOME/tart TART_NO_AUTO_PRUNE=1
 fi
@@ -222,10 +235,10 @@ tart_up() {
   if [ ! -d "$TART_HOME/vms/$src" ]; then
     case "$VM_IMAGE" in
       checkpoints/*) die "no tart VM $src: its checkpoint was deleted (vmt checkpoint list)" ;;
-      *) die "no tart VM $src in $TART_HOME: build the golden image first (references/vm-setup-macos.md)" ;;
+      *) die "no tart VM $src in $TART_HOME: build the golden image first ($TART_SETUP_DOC)" ;;
     esac
   fi
-  [ -f "$VM_HOME/id_ed25519" ] || die "no $VM_HOME/id_ed25519: build the golden image first (references/vm-setup-macos.md)"
+  [ -f "$VM_HOME/id_ed25519" ] || die "no $VM_HOME/id_ed25519: build the golden image first ($TART_SETUP_DOC)"
   [ -z "${VM_SHARE_CHECK:-}" ] || [ -e "$wt/$VM_SHARE_CHECK" ] || die "$wt has no $VM_SHARE_CHECK"
   mkdir -p "$run" "$SLOTS"
   gc > /dev/null
@@ -241,8 +254,11 @@ tart_up() {
   # px: at 72 ppi, one guest point is one screenshot pixel, as in the Windows VMs.
   { tart clone "$src" "$name" && tart set "$name" --cpu "$VM_CPUS" --memory "$mem" --display "${VM_XRES}x${VM_YRES}px"; } \
     > "$d/tart.log" 2>&1 || { release_slot "$n" "$d"; die "tart clone failed: $(tail -2 "$d/tart.log")"; }
-  # tart is the VM's process: its pid is the VM's (alive, down), as QEMU's is.
-  nohup tart run --no-graphics --vnc-experimental --dir="wt:$share" "$name" >> "$d/tart.log" 2>&1 < /dev/null &
+  # tart is the VM's process: its pid is the VM's (alive, down), as QEMU's is. A Linux guest mounts the share by its tag
+  # (the image's fstab); macOS mounts every share under /Volumes/My Shared Files, by name.
+  local dir="wt:$share"
+  [ "$TART_OS" = linux ] && dir="$share:tag=wt"
+  nohup tart run --no-graphics --vnc-experimental --dir="$dir" "$name" >> "$d/tart.log" 2>&1 < /dev/null &
   echo $! > "$d/qemu.pid"
   url=""
   for i in $(seq 1 120); do
@@ -258,15 +274,18 @@ tart_up() {
   ip=$(tart ip --wait $((VM_BOOT_MIN * 60)) "$name" 2> /dev/null) || die "the guest got no address in $VM_BOOT_MIN min (VNC: vmctl.sh show $run)"
   cat > "$d/vm.env" <<EOF
 export VM_RUN_DIR='$d' VM_SSH_HOST=$ip VM_SSH_PORT=22 VM_USER=admin VM_KNOWN_HOSTS='$d/known_hosts' VM_GUEST_SHELL=sh
-export VM_SHARE_TAG=wt VM_VNC_PORT=$vport VM_VNC_PASS_FILE='$d/vnc.pass' VM_SLOT=$n VM_SHARE='$share' VM_HOME='$VM_HOME'
+export VM_GUEST_OS=$TART_OS VM_GUEST_SHARE='$TART_SHARE' VM_VNC_PORT=$vport VM_VNC_PASS_FILE='$d/vnc.pass' VM_SLOT=$n VM_SHARE='$share' VM_HOME='$VM_HOME'
 export FACTORY_VM_HOME='$VM_HOME' VM_TART_NAME=$name
 EOF
-  echo "slot $n: SSH admin@$ip, VNC 127.0.0.1:$vport, sharing $share at /Volumes/My Shared Files/wt"
+  echo "slot $n: SSH admin@$ip, VNC 127.0.0.1:$vport, sharing $share at $TART_SHARE"
   VM_SSH_HOST=$ip VM_SSH_PORT=22 python3 "$X/vm.py" wait-ssh $((VM_BOOT_MIN * 60)) || die "guest SSH did not answer in $VM_BOOT_MIN min (VNC: vmctl.sh show $run)"
-  # SSH answers while the screen still shows the boot progress: up returns once admin's desktop runs (Dock, Finder), so
-  # a launch or a screenshot right after it finds the desktop.
+  # SSH answers while the screen still shows the boot progress: up returns once admin's desktop runs (macOS: Dock,
+  # Finder; Linux: GNOME's shell, and the share mounted), so a launch or a screenshot right after it finds the desktop.
+  local ready='pgrep -x Dock > /dev/null && pgrep -x Finder > /dev/null'
   # shellcheck disable=SC2016
-  ( . "$d/vm.env"; "$X/vmssh" 'for i in $(seq 1 '$((VM_BOOT_MIN * 30))'); do pgrep -x Dock > /dev/null && pgrep -x Finder > /dev/null && sleep 3 && exit 0; sleep 2; done; exit 1' ) > /dev/null 2>&1 \
+  [ "$TART_OS" = linux ] && ready='pgrep -u admin -x gnome-shell > /dev/null && mountpoint -q "$R"'
+  # shellcheck disable=SC2016
+  ( . "$d/vm.env"; "$X/vmssh" 'for i in $(seq 1 '$((VM_BOOT_MIN * 30))'); do '"$ready"' && sleep 3 && exit 0; sleep 2; done; exit 1' ) > /dev/null 2>&1 \
     || die "the guest's desktop did not start in $VM_BOOT_MIN min (VNC: vmctl.sh show $run)"
   echo "desktop up"
 }
@@ -399,6 +418,9 @@ tart_freeze() {
   if [ -n "${VM_FREEZE_FORCE:-}" ]; then
     ( . "$d/vm.env"; "$X/vmssh" 'sudo shutdown -h now' ) > /dev/null 2>&1
     wait=300
+  elif [ "$TART_OS" = linux ]; then
+    # systemd ends the desktop session first: apps get SIGTERM and save, as at a person's shut down; none can hold it up.
+    ( . "$d/vm.env"; "$X/vmssh" 'sudo systemctl poweroff' ) > /dev/null 2>&1
   else
     # shellcheck disable=SC2016
     ( . "$d/vm.env"; "$X/vmssh" 'osascript -e "tell application \"loginwindow\" to «event aevtshut»"' ) > /dev/null 2>&1
@@ -427,14 +449,21 @@ tart_freeze() {
 # golden image carries Cirrus's guest agent for it (golden/macos-setup.sh) but never starts it on its own: a VM only an
 # agent drives must not read what the person copies on the Mac. show starts it in the desktop session, not persistently,
 # so a checkpoint doesn't carry it either.
+# A Linux guest's agent is spice-vdagent (golden/linux-guest.sh): its daemon masked and its session autostart moved away,
+# so show starts both.
 tart_clipboard() {
   local out
-  out=$( . "$1/vm.env"; "$X/vmssh" 'p=/Library/vmt/tart-guest-agent.plist; [ -f "$p" ] || { echo NO-AGENT; exit; }
+  # shellcheck disable=SC2016
+  [ "$TART_OS" = linux ] && out=$( . "$1/vm.env"; "$X/vmssh" 'command -v spice-vdagent > /dev/null || { echo NO-AGENT; exit; }
+    pgrep -x spice-vdagent > /dev/null && { echo RUNNING; exit; }
+    sudo systemctl unmask spice-vdagentd.socket > /dev/null 2>&1; sudo systemctl start spice-vdagentd \
+      && vmt-desktop spice-vdagent -x && sleep 1 && pgrep -x spice-vdagent > /dev/null && echo STARTED' 2>&1 )
+  [ "$TART_OS" = linux ] || out=$( . "$1/vm.env"; "$X/vmssh" 'p=/Library/vmt/tart-guest-agent.plist; [ -f "$p" ] || { echo NO-AGENT; exit; }
     u=$(id -u admin); launchctl print "gui/$u/org.cirruslabs.tart-guest-agent" > /dev/null 2>&1 && { echo RUNNING; exit; }
     sudo launchctl bootstrap "gui/$u" "$p" && echo STARTED' 2>&1 )
   case "$out" in
     *RUNNING*|*STARTED*) echo "the clipboard is shared with this Mac's (both ways) while this VM runs" ;;
-    *NO-AGENT*) echo "vmctl: no shared clipboard: this macOS image predates its guest agent (golden/macos-setup.sh --update)" >&2; return 1 ;;
+    *NO-AGENT*) echo "vmctl: no shared clipboard: this image predates its guest agent (golden/$TART_OS-setup.sh --update)" >&2; return 1 ;;
     *) echo "vmctl: no shared clipboard: the guest agent did not start (${out##*$'\n'})" >&2; return 1 ;;
   esac
 }
@@ -446,7 +475,7 @@ show() {
   . "$d/vm.env"
   # The guest's clock stops while the Mac sleeps: a person back at a VM left up overnight gets it on time (GAPS V102).
   [ "$BACKEND" = tart ] || VM_NO_SHARE=1 "$X/vmssh" '' > /dev/null 2>&1 || echo "vmctl: could not set the guest's clock" >&2
-  # A macOS VM's clipboard goes through Virtualization.framework, not the viewer: Screen Sharing gets it too.
+  # A tart VM's clipboard goes through Virtualization.framework, not the viewer: Screen Sharing gets it too.
   [ "$BACKEND" = tart ] && tart_clipboard "$d"
   # TigerVNC shares the clipboard with the guest (clipboard.sh); Screen Sharing can't: it has no extended clipboard.
   if [ "${VM_VIEWER:-}" != screensharing ] && [ -d "$TIGERVNC" ]; then

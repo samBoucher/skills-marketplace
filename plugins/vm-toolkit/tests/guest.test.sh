@@ -109,7 +109,8 @@ G build App.csproj > "$T/out" 2>&1 && grep -q "host build of 'App.csproj' in $T"
 "$T/scripts/vm/vmctl.sh" up "$T/vmrun" > /dev/null
 : > "$FAKE_STATE/host.log"; : > "$FAKE_STATE/vmssh.log"
 G test Tests.csproj 'Name~X' > "$T/out" 2>&1 && grep -q "host build of 'Tests.csproj'" "$FAKE_STATE/host.log" \
-  && grep -q '^\$Project = .Tests.csproj.; \$Filter = .Name~X.; \$NoBuild = \$true$' "$FAKE_STATE/vmssh.log" \
+  && grep -q '^\$Project = .Tests.csproj.$' "$FAKE_STATE/vmssh.log" && grep -q '^\$Filter = .Name~X.$' "$FAKE_STATE/vmssh.log" \
+  && grep -q '^\$NoBuild = \$true$' "$FAKE_STATE/vmssh.log" \
   && ok "test builds the project on the Mac, then the guest runs it with NoBuild" || fail "host test: $(cat "$T/out"; cat "$FAKE_STATE/vmssh.log")"
 : > "$FAKE_STATE/host.log"
 G test --no-build Tests.csproj > /dev/null 2>&1 && [ ! -s "$FAKE_STATE/host.log" ] && ok "test --no-build builds nothing" \
@@ -147,5 +148,15 @@ G app launch > /dev/null 2>&1; : > "$FAKE_STATE/vmssh.log"
 G app stop > /dev/null 2>&1
 grep -q 'pkill -f "^$R/"' "$FAKE_STATE/vmssh.log" && ! grep -q 'Stop-Process' "$FAKE_STATE/vmssh.log" \
   && ok "app stop ends what runs from the share with bash" || fail "app stop in a macOS guest: $(cat "$FAKE_STATE/vmssh.log")"
+
+echo "a target that builds on the Mac and tests in a Linux guest (bash test script)"
+printf '# test.sh\n# FAKE-OUT: TEST EXIT CODE: 0\n' > "$T/test.sh"
+sed -i '' -e "s|^GUEST_TEST=.*|GUEST_TEST='$T/test.sh'|" "$T/vmrun/guest.conf"
+: > "$FAKE_STATE/vmssh.log"
+G test "Tests.csproj" "Name~X&Category!=Slow" > "$T/out" 2>&1
+sed -n '1,3p' "$FAKE_STATE/vmssh.log" > "$T/inputs.sh"
+( . "$T/inputs.sh"; [ "$Project" = Tests.csproj ] && [ "$Filter" = 'Name~X&Category!=Slow' ] && [ "$NoBuild" = 1 ] ) \
+  && ! grep -q '^\$' "$FAKE_STATE/vmssh.log" && grep -q '^# test.sh' "$FAKE_STATE/vmssh.log" \
+  && ok "its inputs are bash variables, NoBuild set" || fail "bash inputs: $(cat "$T/out"; cat "$FAKE_STATE/vmssh.log")"
 
 [ "$FAILS" -eq 0 ] && echo "guest.sh: all passed" || { echo "guest.sh: $FAILS failed"; exit 1; }

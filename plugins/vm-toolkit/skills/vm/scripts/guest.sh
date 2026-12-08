@@ -26,7 +26,7 @@
 #                  it is (vm/highlight.py)
 #   guest.sh <vm run dir> run '<command>'               one command in the guest's shell (logs, settings, files), 5 min:
 #                                                       PowerShell (R: is mapped only when the command names it), or
-#                                                       bash in a macOS guest (the worktree is "$R")
+#                                                       bash in a macOS or Linux guest (the worktree is "$R")
 # Exit: 0 green, 1 the build or tests fail, 3 the harness failed (no exit code: time box, SSH, share; restore or SDK
 # errors), 2 usage. It prints the errors and the summary; the full log is <vm run dir>/build.log or test.log.
 # Where it builds: a target with a HOST_BUILD script builds on the Mac (cross-compiled for the guest), and the guest only
@@ -72,7 +72,8 @@ fi
 
 # stop_share_ps: the guest command that ends everything running from the share
 stop_share_ps() {
-  if [ "${VM_GUEST_SHELL:-}" = sh ]; then echo 'pkill -f "^$R/" ; true'
+  # sudo: an app may run elevated (the Linux Console relaunches itself as root); admin sudoes without a password
+  if [ "${VM_GUEST_SHELL:-}" = sh ]; then echo 'sudo pkill -f "^$R/" ; true'
   else echo 'Get-Process | Where-Object { $_.Path -like "R:\*" } | Stop-Process -Force -ErrorAction SilentlyContinue'; fi
 }
 
@@ -86,6 +87,17 @@ app_stop() {
 # ps_str <value>: the value as a PowerShell single-quoted literal
 ps_str() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"; }
 
+# input <name> <value>: one input of the target's script, set in the guest's shell (PowerShell, or bash in a macOS or
+# Linux guest); input_bool <name> yes|no: a switch ($true / $false; bash: 1 / empty)
+input() {
+  if [ "${VM_GUEST_SHELL:-}" = sh ]; then printf '%s=%q\n' "$1" "$2"
+  else printf '$%s = %s\n' "$1" "$(ps_str "$2")"; fi
+}
+input_bool() {
+  if [ "${VM_GUEST_SHELL:-}" = sh ]; then printf "%s=%s\n" "$1" "$([ "$2" = yes ] && echo 1)"
+  else printf '$%s = $%s\n' "$1" "$([ "$2" = yes ] && echo true || echo false)"; fi
+}
+
 # run <log> <script> <inputs>: the target script, its inputs first, time-boxed; the full output goes to <log>
 run() {
   local rc
@@ -95,7 +107,12 @@ run() {
   # The time box ends the SSH session, not what it started: a build or test left running in the guest holds its log and
   # the worktree's output, and the next command fails on them. The SDK's processes, and anything run from the share (an
   # xUnit v3 test project is its own exe on R:).
-  [ $rc -eq 142 ] && VM_NO_SHARE=1 "$X/vm/vmssh" 'Get-Process | Where-Object { $_.Name -in "dotnet", "MSBuild", "testhost", "VBCSCompiler" -or $_.Path -like "R:\*" } | Stop-Process -Force -ErrorAction SilentlyContinue' > /dev/null 2>&1 < /dev/null
+  [ $rc -eq 142 ] || return 0
+  if [ "${VM_GUEST_SHELL:-}" = sh ]; then
+    "$X/vm/vmssh" 'pkill -x dotnet; sudo pkill -f "^$R/"; true' > /dev/null 2>&1 < /dev/null
+  else
+    VM_NO_SHARE=1 "$X/vm/vmssh" 'Get-Process | Where-Object { $_.Name -in "dotnet", "MSBuild", "testhost", "VBCSCompiler" -or $_.Path -like "R:\*" } | Stop-Process -Force -ErrorAction SilentlyContinue' > /dev/null 2>&1 < /dev/null
+  fi
 }
 
 # host_run <log> <project>: the target's HOST_BUILD on the Mac, in the worktree, time-boxed; the full output goes to <log>
@@ -143,25 +160,25 @@ case "$CMD" in
       || { echo "HARNESS ERROR: this target builds on the Mac only, and this Mac can't: $HOST_WHY"; exit 3; }
     [ -n "$HOST_WHY" ] && echo "building in the guest, not on the Mac: $HOST_WHY"
     if [ -n "$HOST_BUILD" ]; then host_run "$D/build.log" "$proj"
-    else run "$D/build.log" "$GUEST_BUILD" "\$Project = $(ps_str "$proj")"; fi
+    else run "$D/build.log" "$GUEST_BUILD" "$(input Project "$proj")"; fi
     report "$D/build.log" BUILD ;;
   test)
-    nob='$false'
-    [ "${1:-}" = --no-build ] && { nob='$true'; shift; }
+    nob=no
+    [ "${1:-}" = --no-build ] && { nob=yes; shift; }
     [ $# -ge 1 ] && [ $# -le 2 ] || usage
     [ -n "${GUEST_TEST:-}" ] || { echo "HARNESS ERROR: this target runs no tests in the guest (its product definition has no test script)"; exit 3; }
     app_stop
     # Built on the Mac: the test project first (unless --no-build), and the guest runs what that left.
     if [ -n "$HOST_BUILD" ]; then
-      if [ "$nob" = '$false' ]; then
+      if [ "$nob" = no ]; then
         host_run "$D/build.log" "$1"
         ( report "$D/build.log" BUILD ) > "$D/test-build.out"
         rc=$?
         [ $rc -eq 0 ] || { cat "$D/test-build.out"; exit $rc; }
       fi
-      nob='$true'
+      nob=yes
     fi
-    run "$D/test.log" "$GUEST_TEST" "\$Project = $(ps_str "$1"); \$Filter = $(ps_str "${2:-}"); \$NoBuild = $nob"
+    run "$D/test.log" "$GUEST_TEST" "$(input Project "$1"; input Filter "${2:-}"; input_bool NoBuild "$nob")"
     report "$D/test.log" TEST ;;
   app)
     sub=${1:-}
@@ -239,7 +256,9 @@ case "$CMD" in
     printf '%s' "$1" | grep -qE '(^|[^[:alnum:]_])[Rr]:' || export VM_NO_SHARE=1
     timebox 300 "$X/vm/vmssh" "$1" ;;
   info)
-    if [ "${VM_GUEST_SHELL:-}" = sh ]; then
+    if [ "${VM_GUEST_OS:-}" = linux ]; then
+      g=$("$X/vm/vmssh" '. /etc/os-release; echo "guest: $PRETTY_NAME $(uname -m), kernel $(uname -r); dotnet $(dotnet --version 2> /dev/null || echo none)"') || exit
+    elif [ "${VM_GUEST_SHELL:-}" = sh ]; then
       g=$("$X/vm/vmssh" 'echo "guest: macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)) $(uname -m)"') || exit
     else
       g=$("$X/vm/vmssh" '"guest: {0} {1} {2}; dotnet {3}" -f (Get-CimInstance Win32_OperatingSystem).Caption, [Environment]::OSVersion.Version, $env:PROCESSOR_ARCHITECTURE, (dotnet --version)') || exit

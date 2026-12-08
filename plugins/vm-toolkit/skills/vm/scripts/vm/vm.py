@@ -13,8 +13,8 @@
   vm.py sleep SECONDS             pause (the shell's own sleep may be blocked)
 
 Which VM: QMP_SOCK, VM_SSH_PORT and VM_RUN_DIR (set by vmctl.sh env <run dir>); without them, a golden/start.sh
-VM (QMP socket in VM_HOME, port 2222). A VM with no QMP (tart's macOS VMs: VM_VNC_PASS_FILE, VM_VNC_PORT and
-VM_SSH_HOST set by tartctl.sh env) is driven over its VNC server instead (vnc.py).
+VM (QMP socket in VM_HOME, port 2222). A VM with no QMP (tart's macOS and Linux VMs: VM_VNC_PASS_FILE, VM_VNC_PORT
+and VM_SSH_HOST set by vmctl.sh env) is driven over its VNC server instead (vnc.py).
 """
 import json
 import os

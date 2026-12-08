@@ -1,6 +1,6 @@
 #!/bin/bash
-# Runs PowerShell in the guest over SSH, with R: (the shared worktree) mapped first; in a macOS guest (VM_GUEST_SHELL=sh,
-# tartctl.sh env), bash, with the worktree at $R (macOS mounts the share itself).
+# Runs PowerShell in the guest over SSH, with R: (the shared worktree) mapped first; in a macOS or Linux guest
+# (VM_GUEST_SHELL=sh, vmctl.sh env), bash, with the worktree at $R (VM_GUEST_SHARE: the guest mounts the share itself).
 #   vmssh 'Get-Process'                         inline command
 #   vmssh - < script.ps1                        script from stdin, sent as -EncodedCommand (no quoting issues; bash: stdin)
 # Which VM: VM_SSH_PORT and VM_KNOWN_HOSTS (set by vmctl.sh env <run dir>) and VM_HOME (the golden image folder, which
@@ -14,8 +14,8 @@ SSH=(ssh -i "$VM_HOME/id_ed25519" -p "${VM_SSH_PORT:-2222}" -o UserKnownHostsFil
      -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o LogLevel=ERROR -o ServerAliveInterval=30 "${VM_USER:-rdmtest}@${VM_SSH_HOST:-127.0.0.1}")
 
 if [ "${VM_GUEST_SHELL:-}" = sh ]; then
-    # The share is the folder tart mounts (tart run --dir), in every session: nothing to map.
-    PRELUDE="R='/Volumes/My Shared Files/${VM_SHARE_TAG:-wt}'; export R"
+    # The share is the folder tart mounts (tart run --dir; a Linux image's fstab), in every session: nothing to map.
+    PRELUDE="R='${VM_GUEST_SHARE:-/Volumes/My Shared Files/wt}'; export R"
     if [ "${1:-}" = "-" ]; then
         { printf '%s\n' "$PRELUDE"; cat; } | "${SSH[@]}" 'bash -s' 2>&1
     else
