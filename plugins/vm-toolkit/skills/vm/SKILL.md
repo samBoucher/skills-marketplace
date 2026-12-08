@@ -1,6 +1,6 @@
 ---
 name: vm
-description: "[EXPERIMENTAL] Throwaway VMs of a product's target OS (Windows 11 ARM64 on QEMU, macOS on tart), run from a Mac: build and test a repo's worktree inside a VM that shares it live (or build it on the Mac when the product cross-compiles, and only test and run it in the VM), launch the built app in the guest's desktop, take screenshots and drive it with mouse and keyboard, record a demo video with captions, apply test data, and open the VM's screen for a person (TigerVNC with a shared clipboard, else Screen Sharing). Products (RDM, Devolutions Console, …) are defined per repo: the repo's .vm/ folder, else a definition bundled with this skill. Also the one-time golden image, product VM layers (IIS, SQL Server, DVLS…), and setting up a new product. Use when the user says 'test this branch on Windows', 'test it on macOS', 'set up the macOS VM', 'build it in a VM', 'show me the app in the VM', 'set up the VM image', 'build the console layer', 'add a product to the VMs', or when an agent needs a real target OS to check a change. The same tools are an MCP server (vm_up, vm_build, vm_screenshot, …) for agents in other harnesses. The factory skill runs its loop on these VMs."
+description: "[EXPERIMENTAL] Throwaway VMs of a product's target OS (Windows 11 ARM64 on QEMU, macOS and Ubuntu Linux on tart), run from a Mac: build and test a repo's worktree inside a VM that shares it live (or build it on the Mac when the product cross-compiles, and only test and run it in the VM), launch the built app in the guest's desktop, take screenshots and drive it with mouse and keyboard, record a demo video with captions, apply test data, and open the VM's screen for a person (TigerVNC with a shared clipboard, else Screen Sharing). Products (RDM, Devolutions Console, …) are defined per repo: the repo's .vm/ folder, else a definition bundled with this skill. Also the one-time golden image, product VM layers (IIS, SQL Server, DVLS…), and setting up a new product. Use when the user says 'test this branch on Windows', 'test it on macOS', 'test it on Linux', 'set up the macOS VM', 'set up the Linux VM', 'build it in a VM', 'show me the app in the VM', 'set up the VM image', 'build the console layer', 'add a product to the VMs', or when an agent needs a real target OS to check a change. The same tools are an MCP server (vm_up, vm_build, vm_screenshot, …) for agents in other harnesses. The factory skill runs its loop on these VMs."
 ---
 
 # VM toolkit
@@ -21,12 +21,18 @@ Command `cmd` (`cmd-q`), and at most two macOS VMs run at once (Apple's licence)
 Mac's, both ways and in any viewer, from `vmt show` until the VM goes down, never before: a VM nobody opened can't read
 what the person copies. Setup: [references/vm-setup-macos.md](references/vm-setup-macos.md).
 
+**Linux guests** (a product's `linux` target: `--target linux`) are tart VMs too: each an instant APFS clone of an Ubuntu
+24.04 ARM64 image with GNOME. The Mac always builds (RDM Linux and the Console are never built in the guest); the guest
+runs the app and the tests, from the worktree at `/mnt/wt` (`$R`). `guest run` takes bash there. The clipboard is
+shared from `vmt show` on, as on macOS; there is no two-VM limit. Setup:
+[references/vm-setup-linux.md](references/vm-setup-linux.md).
+
 `V=<skill dir>/scripts`, where `<skill dir>` is this skill's base directory (an absolute path: installed as a plugin,
 apart from any repo). Run `vmt` from inside the repo, or pass `--repo <path>` first.
 
 What a product is, and how its VM builds, tests and launches it, is its **definition**: the repo's `.vm/<product>/`, else
 the one this skill bundles for the repo in `projects/<project>/` (today `devolutions-rdm`: `rdm` and `console`;
-`avalonia-extensions`: `sampleapp`; all on Windows). Contract: [references/products.md](references/products.md).
+`avalonia-extensions`: `sampleapp`; RDM on Windows, macOS and Linux, the Console on Windows and Linux). Contract: [references/products.md](references/products.md).
 
 ## Pick the job
 
@@ -36,6 +42,7 @@ the one this skill bundles for the repo in `projects/<project>/` (today `devolut
 | "show me the VM", "let me see the app" | `bash $V/vmt show <vm dir>` (TigerVNC with the clipboard shared both ways, else Screen Sharing; this Mac only) |
 | "set up the VMs", no image yet (`vmt products` says "not on this machine") | **setup** |
 | "set up the macOS VM", a `macos` target with no image | walk the user through [references/vm-setup-macos.md](references/vm-setup-macos.md) |
+| "set up the Linux VM", a `linux` target with no image | walk the user through [references/vm-setup-linux.md](references/vm-setup-linux.md) |
 | "build / update the console layer" | **layer** |
 | "add DVLS to the VMs", a path with no product (`vmt which` says "no product") | **new product** |
 | "what VMs are running", a slot stuck | `bash $V/vmt list`, `bash $V/vmt gc` (frees dead VMs' slots) |
@@ -61,7 +68,7 @@ the one this skill bundles for the repo in `projects/<project>/` (today `devolut
 4. The app: `vmt guest <vm dir> app launch`, then `app wait <s>`, `app shot` (prints the PNG's path: read it),
    `app click <x> <y> [right|double]`, `app type <text>`, `app key ctrl-n tab ret`, `app scroll <x> <y> <n>`,
    `app drag <x1> <y1> <x2> <y2>` (press, move, drop: a tree's drag and drop), `app stop`. Coordinates are screenshot pixels. One command in the guest: `vmt guest <vm dir> run '<command>'`
-   (PowerShell on Windows, bash on macOS).
+   (PowerShell on Windows, bash on macOS and Linux).
    To show a person something (a bug, a change, a step): `app shot --highlight <x>,<y>,<w>,<h>[,<label>]` (once per
    region; `--no-dim` keeps the rest of the screen bright) also prints `highlighted <path>`, a copy with each region
    outlined a few pixels outside it (never over what it shows) and the rest dimmed; the plain shot is kept.
@@ -101,7 +108,7 @@ installed tools, test data. A **checkpoint** keeps that state for the VMs that c
 1. In the VM, set up what the work needs; for a sign-in, `vmt show` it and ask the person.
 2. `bash $V/vmt checkpoint <vm dir> <name> [--note '<what was set up>'] [--resume]`: the guest shuts down cleanly
    (apps write their settings), then its disk becomes the read-only image `<VM root>/<os>/checkpoints/<name>.qcow2`
-   (~1 min, ~1 GB; macOS: the VM's clone kept as `<name>.tart`, instant, sharing what didn't change with the image).
+   (~1 min, ~1 GB; macOS and Linux: the VM's clone kept as `<name>.tart`, instant, sharing what didn't change with the image).
    On macOS the shutdown is the Apple menu's, so apps quit as they would for a person, and one that asks first (RDM:
    "Do you want to quit?") holds it up: the checkpoint is refused, the VM stays up, and the refusal names a screenshot
    of what asks. Answer it (`app click`) and run the checkpoint again; `--force` powers off without letting apps quit
@@ -183,7 +190,7 @@ scripts on a VM (**use a VM**). The `rdm` and `console` definitions in `projects
 
 | What | Where |
 |---|---|
-| Golden image, layers, guest SSH key, installers | `<VM root>/<os>/` (`vmt root`; default `~/VMs/factory`); macOS: tart's home `<VM root>/macos/tart` |
+| Golden image, layers, guest SSH key, installers | `<VM root>/<os>/` (`vmt root`; default `~/VMs/factory`); macOS and Linux: tart's home `<VM root>/<os>/tart` |
 | A VM's clone disk, logs, screenshots, videos, settings (`guest.conf`) | its VM folder (`<VM root>/mcp/<name>/` for the MCP server's) |
 | Machine settings: VM root, CPUs, RAM, slots, idle minutes, `VM_HOST_BUILD` | `~/.vm-toolkit/config.sh` (`~/.factory/config.sh` is read first, for older setups) |
 | Product definitions | the repo's `.vm/`, else `projects/<project>/` in this skill |

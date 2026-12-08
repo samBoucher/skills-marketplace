@@ -40,7 +40,8 @@ for t in $TARGETS; do
     for v in GUEST_OS GUEST_DESC SHARE_CHECK GUEST_LAUNCH; do
       eval "[ -n \"\$$v\" ]" || err "target $t: $v is empty"
     done
-    # A target that only builds on the Mac (a guest with no SDK: macOS) has no guest build; one may have no guest tests.
+    # A target that only builds on the Mac (macOS, Linux: built on the Mac only) has no guest build; one may have no guest
+    # tests.
     [ -n "$GUEST_BUILD" ] || [ -n "$HOST_BUILD" ] || err "target $t: GUEST_BUILD is empty, and there is no HOST_BUILD"
     [ -z "$SHARE_CHECK" ] || [ -e "$REPO/$SHARE_CHECK" ] || err "target $t: SHARE_CHECK $SHARE_CHECK is not in the repo"
     for pair in "GUEST_BUILD:BUILD EXIT CODE" "HOST_BUILD:BUILD EXIT CODE" "GUEST_TEST:TEST EXIT CODE" "GUEST_LAUNCH:LAUNCH OK"; do
@@ -59,10 +60,10 @@ for t in $TARGETS; do
     [ -f "$GUEST_TEST" ] && { has "$GUEST_TEST" '\$Project' && has "$GUEST_TEST" '\$Filter'; } \
       || { [ -f "$GUEST_TEST" ] && err "target $t: ${GUEST_TEST#$D/} must read \$Project and \$Filter"; }
     img=${GOLDEN_IMAGE:-base.qcow2}
-    if [ -d "$VM_ROOT/$GUEST_OS/tart" ] || [ "$GUEST_OS" = macos ]; then
+    if [ -d "$VM_ROOT/$GUEST_OS/tart" ] || [ "$GUEST_OS" = macos ] || [ "$GUEST_OS" = linux ]; then
       # A tart guest (vmctl.sh): its image is a tart VM, and clones are independent copies (no freezing)
       [ -d "$VM_ROOT/$GUEST_OS/tart/vms/$img" ] \
-        || warn "target $t: no tart VM $img in $VM_ROOT/$GUEST_OS/tart on this machine (vm-setup-macos.md)"
+        || warn "target $t: no tart VM $img in $VM_ROOT/$GUEST_OS/tart on this machine (vm-setup-$GUEST_OS.md)"
       exit $(( errs > 0 ? 2 : (warns > 0 ? 1 : 0) ))
     fi
     if [ ! -f "$VM_ROOT/$GUEST_OS/$img" ]; then
