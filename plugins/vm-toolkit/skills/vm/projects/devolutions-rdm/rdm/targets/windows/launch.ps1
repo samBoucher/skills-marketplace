@@ -10,6 +10,11 @@ Get-Process RemoteDesktopManager -ErrorAction SilentlyContinue | Stop-Process -F
 $key = 'HKLM:\SOFTWARE\RemoteDesktopManager'
 if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
 Set-ItemProperty -Path $key -Name IsDevelopmentComputer -Value '1' -Type String
+# An Interactive task runs only in rdmtest's signed-in session: with none (autologon stopped at the sign-in screen), it
+# never starts, and its result (0x0) says nothing.
+if (-not (query user 2>&1 | Select-String -Quiet rdmtest)) {
+    throw 'no desktop session for rdmtest: autologon failed, see the screen (a screenshot shows where it stopped)'
+}
 $action = New-ScheduledTaskAction -Execute $exe -Argument '/NoSplashScreen' -WorkingDirectory (Split-Path $exe)
 $principal = New-ScheduledTaskPrincipal -UserId rdmtest -LogonType Interactive
 Register-ScheduledTask -TaskName VmRun -Action $action -Principal $principal -Force | Out-Null

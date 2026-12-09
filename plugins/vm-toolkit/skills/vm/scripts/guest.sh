@@ -190,6 +190,8 @@ case "$CMD" in
         # The target's launch script stops a running instance itself: a relaunch after a build picks up the new build.
         "$X/vm/vmssh" - < "$GUEST_LAUNCH" > "$D/app/launch.log" 2>&1
         tail -3 "$D/app/launch.log"
+        # No desktop to launch in is the VM's fault, not the change's
+        grep -q 'no desktop session for rdmtest' "$D/app/launch.log" && exit 3
         grep -q '^LAUNCH OK' "$D/app/launch.log" || exit 1
         : > "$D/app.running"
         echo "launched; the window can take a while to show: app wait, then app shot" ;;

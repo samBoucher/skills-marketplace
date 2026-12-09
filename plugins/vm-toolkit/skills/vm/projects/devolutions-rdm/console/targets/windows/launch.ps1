@@ -10,6 +10,11 @@ if (-not $exe) {
     throw 'Not built yet: no Devolutions.Console.exe or Devolutions.Console.Windows.exe under R:\Console\artifacts\bin or R:\Console\Console.Windows\bin'
 }
 Get-Process Devolutions.Console, Devolutions.Console.Windows -ErrorAction SilentlyContinue | Stop-Process -Force
+# An Interactive task runs only in rdmtest's signed-in session: with none (autologon stopped at the sign-in screen), it
+# never starts, and its result (0x0) says nothing.
+if (-not (query user 2>&1 | Select-String -Quiet rdmtest)) {
+    throw 'no desktop session for rdmtest: autologon failed, see the screen (a screenshot shows where it stopped)'
+}
 $action = New-ScheduledTaskAction -Execute $exe -WorkingDirectory (Split-Path $exe)
 # Elevated like the existing Console: it manages IIS sites and Windows services.
 $principal = New-ScheduledTaskPrincipal -UserId rdmtest -LogonType Interactive -RunLevel Highest

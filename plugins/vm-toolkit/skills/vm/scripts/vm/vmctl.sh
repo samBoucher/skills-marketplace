@@ -204,8 +204,36 @@ EOF
     || echo "vmctl: could not set the VNC password; show will not connect" >&2
   echo "slot $n: SSH 127.0.0.1:$port, VNC 127.0.0.1:$((5900 + vnc)), sharing $share as R:"
   VM_SSH_PORT=$port python3 "$X/vm.py" wait-ssh $((VM_BOOT_MIN * 60)) || die "guest SSH did not answer in $VM_BOOT_MIN min (VNC: vmctl.sh show $run)"
+  unexpire "$d" "$run"
   # vmssh sets the guest's clock: an image frozen before a DST change boots an hour off (GAPS V102)
   ( . "$d/vm.env"; VM_NO_SHARE=1 "$X/vmssh" '' ) > /dev/null 2>&1 || echo "vmctl: could not set the guest's clock" >&2
+}
+
+# unexpire <vm dir> <run dir>: rdmtest's password expired in images made before golden/setup-guest.ps1 turned expiry off
+# (Windows' default: 42 days): autologon stops at "Your password has expired", so the desktop never starts, while SSH
+# (its key) still works. The image can't change (its overlays would break), so each clone turns expiry off on its own
+# disk, then reboots once if the password had expired, to sign rdmtest in. A quick check when it's off already.
+unexpire() {
+  local d=$1 run=$2 out i
+  # shellcheck disable=SC2016
+  out=$( . "$d/vm.env"; VM_NO_SHARE=1 "$X/vmssh" '$ErrorActionPreference = "Stop"
+$u = Get-LocalUser rdmtest
+if (-not $u.PasswordExpires) { "EXPIRY OFF"; exit }
+$expired = $u.PasswordExpires -lt (Get-Date)
+Set-LocalUser -Name rdmtest -PasswordNeverExpires $true
+net accounts /maxpwage:unlimited | Out-Null
+if ($expired) { "EXPIRY TURNED OFF, EXPIRED" } else { "EXPIRY TURNED OFF" }' 2>&1 )
+  case "$out" in
+    *EXPIRED*) ;;
+    *"EXPIRY "*) return 0 ;;
+    *) echo "vmctl: could not check rdmtest's password expiry (${out##*$'\n'}); the desktop may stay at the sign-in screen" >&2; return 0 ;;
+  esac
+  echo "rdmtest's password had expired (an image older than vm-toolkit 0.12.1): it no longer does; rebooting once to sign in"
+  ( . "$d/vm.env"; VM_NO_SHARE=1 "$X/vmssh" 'shutdown /r /t 0' ) > /dev/null 2>&1
+  # sshd answers for a few more seconds while Windows shuts down
+  ( . "$d/vm.env"
+    for i in $(seq 1 40); do python3 "$X/vm.py" wait-ssh 1 > /dev/null || break; sleep 2; done
+    python3 "$X/vm.py" wait-ssh $((VM_BOOT_MIN * 60)) ) || die "guest SSH did not answer in $VM_BOOT_MIN min after the reboot (VNC: vmctl.sh show $run)"
 }
 
 # take_slot <vm dir>: a free slot's number, marked starting. A busy machine is a queue, not an error: wait for a slot

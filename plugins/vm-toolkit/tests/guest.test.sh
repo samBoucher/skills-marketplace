@@ -48,6 +48,11 @@ grep -q 'Stop-Process' "$FAKE_STATE/vmssh.log" && [ ! -e "$T/vmrun/app.running" 
   || fail "build did not stop the app"
 G app launch > /dev/null 2>&1 && G app launch > /dev/null 2>&1 && G app launch > /dev/null 2>&1 \
   && ok "no launch cap: relaunched three more times" || fail "a relaunch failed"
+cp "$T/launch.ps1" "$T/launch.ok.ps1"
+echo '# FAKE-OUT: PS ERROR: no desktop session for rdmtest: autologon failed, see the screen' > "$T/launch.ps1"
+G app launch > "$T/out" 2>&1; [ $? -eq 3 ] && grep -q 'no desktop session' "$T/out" \
+  && ok "no desktop session: a harness error that says so" || fail "launch with no desktop: $(cat "$T/out")"
+mv "$T/launch.ok.ps1" "$T/launch.ps1"
 
 echo "app input and screenshots"
 G app click 10 20 double > /dev/null && grep -q '^vm.py click 10 20 double$' "$FAKE_STATE/vmpy.log" && ok "click passes through" \
