@@ -10,6 +10,11 @@ Set-ExecutionPolicy Bypass -Scope LocalMachine -Force
 curl.exe -fsSL -o "$env:TEMP\dotnet-sdk.exe" https://aka.ms/dotnet/10.0/dotnet-sdk-win-arm64.exe
 Start-Process "$env:TEMP\dotnet-sdk.exe" '/install /quiet /norestart' -Wait
 
+# rdmtest's password never expires: at Windows' default 42 days, autologon stops at "Your password has expired" and the
+# desktop never starts (SSH, with its key, still works). vmctl.sh up does the same in clones of older images.
+Set-LocalUser -Name rdmtest -PasswordNeverExpires $true
+net accounts /maxpwage:unlimited | Out-Null
+
 # QEMU's Samba share allows guest logins only; Windows 11 blocks those and requires signing by default
 Set-SmbClientConfiguration -EnableInsecureGuestLogons $true -RequireSecuritySignature $false -Force
 New-Item HKLM:\SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation -Force | Out-Null
