@@ -9,6 +9,9 @@ A repo's definitions live in its own `.vm/` folder. Until a repo carries them, t
 `projects/<project>/`, picked by `REPO_MATCH` in its `project.sh` against the repo's `origin` remote. The repo's `.vm/`
 wins when both exist; moving a bundled project into its repo is copying its product folders to `<repo>/.vm/`.
 `vmt products` says which definitions a repo uses; `vmt check [<product>]` checks them and this machine's images.
+A folder there without a `product.sh` is not a product, and the toolkit ignores it: `projects/devolutions-rdm/` keeps
+the DPM launchers that way (`dpm-desktop/`, `dpm-extension/`), scripts that run the VM, its tunnels and the app from the
+Mac rather than through `vmt guest`.
 
 Start one with `vmt new-product <name>` (copies `templates/product/` into the repo's definitions), fill every `TODO`,
 then `vmt check <name>` until it says OK. Prove the scripts on a VM: `vmt init <dir> <worktree> --product <name>`, then

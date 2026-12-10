@@ -38,7 +38,10 @@ What differs from the Windows VMs:
   started from SSH has no polkit agent to ask with;
 - `spice-vdagent` for the clipboard, off until `vmt show`;
 - SSH by key only (`$H/id_ed25519`); the network pinned to systemd-networkd (the desktop's NetworkManager would take
-  the link over mid-install and drop the address).
+  the link over mid-install and drop the address);
+- `xdg-utils`: apps open the browser with `xdg-open` (RDM's Devolutions Server sign-in fails without it);
+- the root CAs in `<VM root>/trust/` (`*.pem`, `*.crt`), trusted system-wide (curl, apt, .NET): a TLS-inspecting
+  network's, such as Cloudflare WARP's ([Behind Cloudflare WARP](#behind-cloudflare-warp)).
 
 After a change to `linux-guest.sh`, `--update` runs it in the existing `base` again (no download). It then deletes the
 downloaded image from tart's cache.
@@ -53,6 +56,17 @@ bash $V/vmt guest $D app launch; bash $V/vmt guest $D app wait 15; bash $V/vmt g
 bash $V/vmt show $D        # TigerVNC, else Screen Sharing
 bash $V/vmt down $D
 ```
+
+## Behind Cloudflare WARP
+Skip this on a Mac without WARP. As on macOS ([vm-setup-macos.md](vm-setup-macos.md), section 5), the guest must trust
+WARP's root, and some of its traffic only gets through the Mac's own connections:
+- Put the root in `<VM root>/trust/` before building (or then `--update`):
+  `security find-certificate -c "Devolutions Device Root CA" -p /Library/Keychains/System.keychain > ~/VMs/factory/trust/devolutions-device-root-ca.pem`.
+  Linux asks nothing on screen. Chrome and Firefox read their own store (NSS), not the system one: a product that runs
+  a browser copies the root there (the DPM extension's `linux-guest-setup.sh`).
+- The proxy is `scripts/vm/proxy.mjs` with an SSH reverse tunnel, as on macOS, but Linux has no system-wide proxy that
+  .NET follows: start the app with `http_proxy=http://127.0.0.1:3128 https_proxy=http://127.0.0.1:3128
+  no_proxy=localhost,127.0.0.1,::1,.local`, and a browser with `--proxy-server=http://127.0.0.1:3128`.
 
 ## Checkpoints
 `vmt checkpoint` works as on macOS (the VM's clone kept as the tart VM `ck-<name>`). The guest powers off through
