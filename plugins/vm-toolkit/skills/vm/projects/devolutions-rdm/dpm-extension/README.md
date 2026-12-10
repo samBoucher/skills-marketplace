@@ -1,7 +1,7 @@
 # The DPM browser extension in a macOS or Linux VM
 
 `dpm-vm` starts a throwaway macOS or Linux (Ubuntu) VM on your Mac with Remote Desktop Manager and a browser running the
-DPM extension (Chrome for Testing; on macOS also Firefox and Safari), and opens tunnels so the extension's automation
+DPM extension (Chrome for Testing and Firefox; on macOS also Safari), and opens tunnels so the extension's automation
 scripts (`DPMBrowserExtension/automation` in the RDM repo) and MCP browsers on the Mac drive that browser. Use it to:
 
 - test the extension against RDM (native messaging, association) on a clean macOS or Linux;
@@ -32,11 +32,11 @@ build is taken from its `DPMBrowserExtension/dist/`. DPM desktop has its own lau
 ```bash
 dpm-vm up                 # VM, proxy, tunnels, keep-active loop, RDM, Chrome with the extension; prints the CDP address
 dpm-vm chrome             # restart Chrome on the same profile, with the current build (after a rebuild)
-dpm-vm firefox            # macOS: Firefox with dist/firefox, installed as a temporary add-on
+dpm-vm firefox            # Firefox with dist/firefox, installed as a temporary add-on
 dpm-vm safari [<url>]     # macOS: Safari with dist/safari in a signed app (safari/README.md)
 dpm-vm status | ssh [cmd] | show | keep-active
 dpm-vm down               # stops all of it; the VM's disk is deleted
-dpm-vm --linux <command>  # the same in the Linux VM (or DPM_VM_TARGET=linux); no firefox or safari there
+dpm-vm --linux <command>  # the same in the Linux VM (or DPM_VM_TARGET=linux); no safari there
 ```
 
 | | macOS (default) | Linux (`--linux`) |
@@ -44,10 +44,10 @@ dpm-vm --linux <command>  # the same in the Linux VM (or DPM_VM_TARGET=linux); n
 | VM folder (`DPM_VM_DIR`) | `<vm root>/mcp/dpm` | `<vm root>/mcp/dpm-linux` |
 | Chrome's CDP on the Mac (`DPM_CDP_PORT`) | `127.0.0.1:19333` | `127.0.0.1:19334` |
 | Mac proxy (`DPM_PROXY_PORT`) | `:18080` | `:18081` |
-| Firefox (macOS only) | BiDi `19222`, Marionette `12828` (same numbers in the VM) | |
+| Firefox | BiDi `19222`, Marionette `12828` (same numbers in the VM) | the same ports: one VM's Firefox at a time |
 | Safari's WebDriver (macOS only) | `127.0.0.1:14444` | |
 
-The two VMs have their own folders and ports, so both can run at once. Scripts on the Mac then:
+The two VMs have their own folders and ports, so both can run at once (their Firefox tunnels share ports, so one Firefox at a time). Scripts on the Mac then:
 - `chromium.connectOverCDP("http://127.0.0.1:19333")`; the automation setups with `--vm` (`pnpm automation dvls --vm`)
   attach there, `DPM_CDP_URL=http://127.0.0.1:19334` for the Linux one;
 - `DPM_BROWSER=firefox` or `DPM_BROWSER=safari` with `--vm` for the other browsers; `firefox-mcp-dpm.mjs --vm` attaches
@@ -55,8 +55,8 @@ The two VMs have their own folders and ports, so both can run at once. Scripts o
 
 Options: `up --no-rdm`, `up --ext <path in the worktree>` (default `DPMBrowserExtension/dist/chrome-mv3`);
 `DPM_EXT_DIR=<absolute path>` loads a build from anywhere (another worktree's, a QA release's), `DPM_FIREFOX_EXT_DIR`
-and `DPM_SAFARI_DIR` likewise; `DPM_FIREFOX_APP` copies another Firefox in; `DPM_VM_KEEP_ACTIVE=0` at `up` lets the VM go
-idle (to test the extension's idle sign-out). The VM keeps the worktree it was first started with until `dpm-vm down`;
+and `DPM_SAFARI_DIR` likewise; `DPM_FIREFOX_APP` (macOS) or `DPM_FIREFOX_TARBALL` (Linux) puts another Firefox in;
+`DPM_VM_KEEP_ACTIVE=0` at `up` lets the VM go idle (to test the extension's idle sign-out). The VM keeps the worktree it was first started with until `dpm-vm down`;
 the extension builds are copied in at each start, so they can come from any worktree.
 
 Before `up`: build RDM for the target in the shared worktree (`vmt init <dir> <worktree> --product rdm --target macos`,
@@ -91,7 +91,8 @@ RDM warmed: [vm-setup-macos.md](../../../references/vm-setup-macos.md) steps 1 t
 - macOS: it copies Chrome for Testing in from the Mac (Playwright's build, or `DPM_CFT_DIR`), and Firefox on the
   first `dpm-vm firefox`;
 - Linux: it runs `linux-guest-setup.sh` on the VM when `DPM_CFT_DIR` names a linux-arm64 Chrome for Testing (below),
-  and Chrome's first start asks for a keyring password: leave it blank, then Continue;
+  and Chrome's first start asks for a keyring password: leave it blank, then Continue. On the first `dpm-vm firefox`
+  it downloads Mozilla's Linux ARM64 Firefox on the Mac (or takes `DPM_FIREFOX_TARBALL`) and unpacks it as `~/firefox`;
 - every new VM starts on fresh browser profiles: set the extension's communication mode to Native messaging and
   associate it with RDM once per VM (popup > Remote Desktop Manager > Associate, then Yes in RDM).
 
@@ -132,6 +133,7 @@ grants.
 | The WARP root in the system store | the toolkit's base does it from `<vm root>/trust/` ([vm-setup-linux.md](../../../references/vm-setup-linux.md)) | curl, apt, RDM's .NET |
 | The same roots in NSS, Chrome for Testing in `~/cft`, an AppArmor profile for it | `linux-guest-setup.sh $IP <CfT folder>`, on `base` (or on a clone first, to try it) | Chrome on Linux reads only the user's NSS store; Ubuntu 24.04 blocks the user namespaces its sandbox needs ("No usable sandbox!"), and the profile keeps the sandbox on |
 | Chrome for Testing for linux-arm64 | Google publishes none; Playwright does. From `DPMBrowserExtension/` on the Mac: `NODE_EXTRA_CA_CERTS=<vm root>/trust/<root>.pem PLAYWRIGHT_BROWSERS_PATH=/tmp/pw PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-arm64 node node_modules/playwright-core/cli.js install chromium`; the folder is `/tmp/pw/chromium-<n>/chrome-linux-arm64` | |
+| Firefox in `~/firefox` | `dpm-vm --linux firefox` against `base` (it downloads Mozilla's Linux ARM64 build the first time) | each start writes a policy into `~/firefox/distribution` that installs the system store's roots (WARP's), and sets Firefox's own proxy to the Mac's: Linux has no VM-wide proxy |
 | An unencrypted default keyring | on Chrome's first start in `base`: "Choose password for new keyring", blank, then Continue on "Store passwords unencrypted?" | otherwise every clone asks; RDM uses libsecret too |
 | `~/cft-profile` (pinned, Native messaging, associated) and RDM's side (`~/.rdm`) | as on macOS, from a clone: `dpm-vm --linux up`, the Settings and Associate steps (real clicks: `vmt guest <dir> app click`), Chrome closed with CDP `Browser.close`, RDM with its X and Exit; then `tar` `~/cft-profile`, `~/.rdm` and `~/.local/share/keyrings` from the clone and unpack them in `base` (`tart run --no-graphics base`, then `sudo shutdown -h now`) | clones open the popup on the RDM workspace |
 | DPM desktop's probe and accessibility switch | [../dpm-desktop/README.md](../dpm-desktop/README.md), Linux | |

@@ -12,9 +12,10 @@
 #                                                     settings it opens. Also safaridriver, tunnelled to 14444, and the
 #                                                     WebDriver session the scripts share (DPM_BROWSER=safari); see
 #                                                     safari/README.md
-#   dpm-vm firefox                                    macOS only: Firefox with the extension (DPM_FIREFOX_EXT_DIR, default
-#                                                     dist/firefox beside the Chrome build), BiDi 19222 + Marionette 12828
-#                                                     tunnelled for the scripts' --vm and the firefox-dpm launcher's --vm
+#   dpm-vm firefox                                    Firefox with the extension (DPM_FIREFOX_EXT_DIR, default dist/firefox
+#                                                     beside the Chrome build), BiDi 19222 + Marionette 12828 tunnelled for
+#                                                     the scripts' --vm and the firefox-dpm launcher's --vm (the same ports
+#                                                     for both targets: one VM's Firefox at a time)
 #   dpm-vm status                                     what is running
 #   dpm-vm ssh [cmd]                                  shell (or a command) in the VM
 #   dpm-vm show                                       open the VM's screen (Screen Sharing / TigerVNC)
@@ -315,21 +316,44 @@ FF_BIDI_PORT=19222          # (DPMBrowserExtension/automation/lib/vm.ts holds bo
 FF_EXTENSION_ID=DWLFirefox@devolutions.net
 FF_EXTENSION_UUID=2f1c8a6e-4b7d-4e93-9a52-6d0e3b7f1c84   # automation/lib/paths.ts firefoxExtensionUuid
 
-start_firefox() {
-  [ "$TARGET" = macos ] || die "firefox is macOS only for now"
-  local ff_ext="${DPM_FIREFOX_EXT_DIR:-$(dirname "$(ext_dir)")/firefox}" ff_app="${DPM_FIREFOX_APP:-/Applications/Firefox.app}"
-  [ -f "$ff_ext/manifest.json" ] || die "no Firefox build at $ff_ext (TARGET=firefox ./node_modules/.bin/vite build)"
-  gssh "pkill -f 'Firefox.app/Contents/MacOS/firefox'" 2> /dev/null; sleep 2
-  # The Mac's Firefox, copied once (no quarantine over SSH, so no Gatekeeper prompt); DPM_FIREFOX_APP for a pinned one.
-  if ! gssh "[ -x $GHOME/Applications/Firefox.app/Contents/MacOS/firefox ]"; then
+# Firefox in the VM, installed once. macOS: the Mac's own Firefox.app, copied (no quarantine over SSH, so no Gatekeeper
+# prompt; DPM_FIREFOX_APP for a pinned one). Linux: Mozilla's Linux ARM64 build, downloaded on the Mac (the guest's
+# own traffic goes through the proxy anyway) and unpacked as ~/firefox (DPM_FIREFOX_TARBALL for a pinned one).
+FF_LINUX_URL='https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64-aarch64&lang=en-US'
+ensure_firefox() {
+  if [ "$TARGET" = macos ]; then
+    local ff_app="${DPM_FIREFOX_APP:-/Applications/Firefox.app}"
+    gssh "[ -x $GHOME/Applications/Firefox.app/Contents/MacOS/firefox ]" && return 0
     [ -d "$ff_app" ] || die "no Firefox at $ff_app to copy into the VM"
     gssh "mkdir -p $GHOME/Applications"
     rsync -a -e "ssh $SSH_OPTS" "$ff_app" "admin@$VM_SSH_HOST:$GHOME/Applications/" || die "could not copy Firefox to the VM"
     echo "Firefox copied to the VM from $ff_app"
+  else
+    gssh "[ -x $GHOME/firefox/firefox ]" && return 0
+    local tarball=${DPM_FIREFOX_TARBALL:-}
+    if [ -z "$tarball" ]; then
+      tarball=$STATE/firefox-linux-aarch64.tar.xz
+      mkdir -p "$STATE"
+      curl -fsSL -o "$tarball" "$FF_LINUX_URL" || die "could not download Firefox for Linux ARM64 ($FF_LINUX_URL)"
+    fi
+    [ -f "$tarball" ] || die "no Firefox tarball at $tarball"
+    scp -q $SSH_OPTS "$tarball" "admin@$VM_SSH_HOST:/tmp/firefox.tar.xz" || die "could not copy Firefox to the VM"
+    gssh "rm -rf $GHOME/firefox && tar -xJf /tmp/firefox.tar.xz -C $GHOME && rm -f /tmp/firefox.tar.xz" \
+      || die "could not unpack Firefox in the VM"
+    echo "Firefox $(gssh "$GHOME/firefox/firefox --version" 2> /dev/null | awk '{print $NF}') unpacked in the VM as ~/firefox"
   fi
+}
+
+start_firefox() {
+  local ff_ext="${DPM_FIREFOX_EXT_DIR:-$(dirname "$(ext_dir)")/firefox}"
+  [ -f "$ff_ext/manifest.json" ] || die "no Firefox build at $ff_ext (TARGET=firefox ./node_modules/.bin/vite build)"
+  if [ "$TARGET" = macos ]; then gssh "pkill -f 'Firefox.app/Contents/MacOS/firefox'"; else gssh "pkill -f '$GHOME/firefox/[f]irefox'"; fi 2> /dev/null
+  sleep 2
+  ensure_firefox
   rsync -a --delete -e "ssh $SSH_OPTS" "$ff_ext/" "admin@$VM_SSH_HOST:$GHOME/ext-firefox/" || die "could not copy the Firefox build to the VM"
   echo "Firefox build copied to the VM from $ff_ext (built $(stat -f '%Sm' "$ff_ext/manifest.json"))"
-  { printf 'MPORT=%q\nBPORT=%q\nUUIDS=%q\n' "$FF_MARIONETTE_PORT" "$FF_BIDI_PORT" "{\"$FF_EXTENSION_ID\":\"$FF_EXTENSION_UUID\"}"
+  { printf 'MPORT=%q\nBPORT=%q\nUUIDS=%q\nTARGET=%q\n' "$FF_MARIONETTE_PORT" "$FF_BIDI_PORT" \
+      "{\"$FF_EXTENSION_ID\":\"$FF_EXTENSION_UUID\"}" "$TARGET"
     cat <<'EOF'
 # One profile kept across starts (sign-ins and settings live in the extension's storage.local, which survives a
 # restart); user.js is rewritten each time. Temporary add-ons are not kept: the build is installed after each start.
@@ -351,11 +375,33 @@ pref() { printf 'user_pref("%s", %s);\n' "$1" "$2"; }
   pref datareporting.policy.dataSubmissionEnabled false
   pref toolkit.telemetry.reportingpolicy.firstRun false
   pref browser.startup.homepage_override.mstone '"ignore"'
+  if [ "$TARGET" = linux ]; then
+    # No VM-wide proxy on Linux (Chrome gets --proxy-server): Firefox's own, to the Mac's proxy, past WARP.
+    pref network.proxy.type 1
+    pref network.proxy.http '"127.0.0.1"'
+    pref network.proxy.http_port 3128
+    pref network.proxy.ssl '"127.0.0.1"'
+    pref network.proxy.ssl_port 3128
+    pref network.proxy.no_proxies_on '"localhost, 127.0.0.1"'
+  fi
 } > "$P/user.js"
-# MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: required for any automation access to moz-extension:// pages. The VM-wide proxy
-# (network.proxy.type 5, the default) takes Firefox through the Mac, past WARP.
-open -na "$HOME/Applications/Firefox.app" --env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 --args --no-remote --marionette \
-  --remote-debugging-port "$BPORT" --profile "$P" about:blank
+# MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: required for any automation access to moz-extension:// pages.
+FLAGS=(--no-remote --marionette --remote-debugging-port "$BPORT" --profile "$P" about:blank)
+if [ "$TARGET" = macos ]; then
+  # The VM-wide proxy (network.proxy.type 5, the default) takes Firefox through the Mac, past WARP.
+  open -na "$HOME/Applications/Firefox.app" --env MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 --args "${FLAGS[@]}"
+else
+  # Firefox's own certificate store: the root CAs the base trusts system-wide (WARP's: linux-setup.sh) go in through a
+  # policy, which Firefox reads from its install folder at each start.
+  mkdir -p "$HOME/firefox/distribution"
+  { printf '{"policies": {"DisableAppUpdate": true, "Certificates": {"ImportEnterpriseRoots": true, "Install": ['
+    sep=
+    for crt in /usr/local/share/ca-certificates/*.crt; do [ -f "$crt" ] && printf '%s"%s"' "$sep" "$crt" && sep=,; done
+    printf ']}}}\n'
+  } > "$HOME/firefox/distribution/policies.json"
+  # Started in the desktop session (vmt-desktop: golden/linux-guest.sh); the variable passes through it.
+  MOZ_REMOTE_ALLOW_SYSTEM_ACCESS=1 vmt-desktop "$HOME/firefox/firefox" "${FLAGS[@]}"
+fi
 for i in $(seq 1 60); do [ -f "$P/WebDriverBiDiServer.json" ] && [ -f "$P/MarionetteActivePort" ] && exit 0; sleep 1; done
 echo "Firefox did not open its remote ports in 60 s"; exit 1
 EOF
@@ -367,7 +413,9 @@ EOF
     "admin@$VM_SSH_HOST" > "$STATE/ff-tunnel.log" 2>&1 < /dev/null &
   echo $! > "$STATE/ff-tunnel.pid"
   sleep 2
-  kill -0 "$(cat "$STATE/ff-tunnel.pid")" 2> /dev/null || die "Firefox tunnel did not start: $(cat "$STATE/ff-tunnel.log")"
+  # The same ports for both targets (automation/lib/vm.ts): one VM's Firefox at a time.
+  kill -0 "$(cat "$STATE/ff-tunnel.pid")" 2> /dev/null \
+    || die "Firefox tunnel did not start (is the other target's Firefox tunnelled? dpm-vm --target <it> down): $(cat "$STATE/ff-tunnel.log")"
   node "$HERE/firefox-install.mjs" "ws://127.0.0.1:$FF_BIDI_PORT" "$GHOME/ext-firefox" || die "the build did not install"
   echo
   echo "ready (firefox): BiDi ws://127.0.0.1:$FF_BIDI_PORT, Marionette 127.0.0.1:$FF_MARIONETTE_PORT, moz-extension://$FF_EXTENSION_UUID"
