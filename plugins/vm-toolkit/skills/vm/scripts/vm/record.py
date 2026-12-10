@@ -64,6 +64,17 @@ def ffmpeg(*args):
     return subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args])
 
 
+def filter_script_option():
+    """ffmpeg's option that reads a filter graph from a file: -/filter_complex since ffmpeg 7, which deprecated
+    -filter_complex_script; ffmpeg 8 removed it."""
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-version"], capture_output=True, text=True).stdout
+    try:
+        major = int(out.split()[2].split(".")[0])
+    except (IndexError, ValueError):
+        major = 7
+    return "-/filter_complex" if major >= 7 else "-filter_complex_script"
+
+
 def differ(a, b):
     """How many of the samples two frames are compared on differ (all of them when there is no a)."""
     if a is b or a == b:
@@ -307,7 +318,7 @@ def compose(raw, events_path, out, secs, size, at=lambda t: t):
     script = os.path.join(work, "filter.txt")
     with open(script, "w") as f:
         f.write(";\n".join(chain))
-    args = ["-i", raw, *inputs, "-filter_complex_script", script, "-map", "[out]"]
+    args = ["-i", raw, *inputs, filter_script_option(), script, "-map", "[out]"]
     if voice:
         args += ["-map", "[aout]", "-c:a", "aac", "-b:a", "96k", "-t", f"{secs:.2f}"]
     # x264 for the kept video: a desktop that barely moves takes a fifth of what the hardware encoder makes of it.

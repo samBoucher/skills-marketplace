@@ -33,6 +33,10 @@ apart from any repo). Run `vmt` from inside the repo, or pass `--repo <path>` fi
 What a product is, and how its VM builds, tests and launches it, is its **definition**: the repo's `.vm/<product>/`, else
 the one this skill bundles for the repo in `projects/<project>/` (today `devolutions-rdm`: `rdm` and `console`;
 `avalonia-extensions`: `sampleapp`; RDM on Windows, macOS and Linux, the Console on Windows and Linux). Contract: [references/products.md](references/products.md).
+The DPM password manager (also in the RDM repo) has launchers there instead of definitions, which start the VM,
+tunnels and app and drive them from the Mac: `projects/devolutions-rdm/dpm-desktop/` (DPM desktop, `dpm-desktop-vm`)
+and `projects/devolutions-rdm/dpm-extension/` (the browser extension with RDM, `dpm-vm`); each folder's README.md
+says how to set up and use it.
 
 ## Pick the job
 
@@ -194,6 +198,7 @@ scripts on a VM (**use a VM**). The `rdm` and `console` definitions in `projects
 | A VM's clone disk, logs, screenshots, videos, settings (`guest.conf`) | its VM folder (`<VM root>/mcp/<name>/` for the MCP server's) |
 | Machine settings: VM root, CPUs, RAM, slots, idle minutes, `VM_HOST_BUILD` | `~/.vm-toolkit/config.sh` (`~/.factory/config.sh` is read first, for older setups) |
 | Product definitions | the repo's `.vm/`, else `projects/<project>/` in this skill |
+| A TLS-inspecting network's root CAs (Cloudflare WARP's), for the bases | `<VM root>/trust/` (Linux reads it; macOS asks on screen: references/vm-setup-macos.md) |
 | Fixtures: servers and accounts to test against, and their credentials | `~/.vm-toolkit/fixtures/<name>/` (never in a repo) |
 | What is still missing | `GAPS.md` at the plugin's root |
 

@@ -56,6 +56,47 @@ bash $V/vmt show $D        # TigerVNC, else Screen Sharing
 bash $V/vmt down $D
 ```
 
+## 5. Behind Cloudflare WARP (a TLS-inspecting network)
+Skip this on a Mac without WARP. WARP inspects HTTPS with its own root, so a guest that doesn't trust it fails every
+HTTPS call ("self signed certificate in certificate chain", `ERR_CERT_AUTHORITY_INVALID`). Trust it in `base` once:
+- Export it on the Mac into `<VM root>/trust/` (the Linux base reads the same folder):
+  `security find-certificate -c "Devolutions Device Root CA" -p /Library/Keychains/System.keychain > ~/VMs/factory/trust/devolutions-device-root-ca.pem`
+- macOS asks on screen before a root is trusted (`security add-trusted-cert` over SSH is refused: "no user interaction
+  was possible"). Start `base` in a window (`tart run base &`), copy the `.pem` in (`scp -i $H/id_ed25519 … admin@$(tart
+  ip base):`), and in the VM's Terminal run
+  `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain <file>.pem`. The dialog wants
+  the VM's account (`admin`, password `admin`), not yours. Delete the `.pem`, then Apple menu > Shut Down.
+- Check in a clone: `security dump-trust-settings -d` lists the root, `curl https://example.com` answers 200.
+
+WARP also drops some of the guest's traffic outright (github.com and devolutions.net time out from a clone, and answer
+when WARP is off): the NAT of Apple's framework and WARP don't mix. Traffic that leaves from the Mac's own connections
+gets through. `scripts/vm/proxy.mjs` is an HTTP proxy (CONNECT included) to run on the Mac; an SSH reverse tunnel puts
+it at the guest's `127.0.0.1:3128`:
+```
+node $V/vm/proxy.mjs 18080 &
+ssh -i $H/id_ed25519 -N -R 3128:127.0.0.1:18080 admin@<guest> &
+# in the guest: the system-wide proxy, which Safari, .NET and WebKit follow (not SOCKS: .NET ignores it)
+networksetup -setwebproxy Ethernet 127.0.0.1 3128; networksetup -setsecurewebproxy Ethernet 127.0.0.1 3128
+networksetup -setproxybypassdomains Ethernet localhost 127.0.0.1 "*.local" 169.254/16 192.168.64.0/24
+```
+`vmt up` doesn't start it yet (GAPS.md V108); the DPM launchers in `projects/devolutions-rdm/` do.
+
+## A bigger disk, and a newer macOS in base
+The vanilla image's 50 GB disk leaves too little room for a macOS upgrade (the full installer is ~17 GB).
+`tart set --disk-size` grows the disk, but the recovery partition sits right after the main APFS container, so the
+container can't take the space, and SIP blocks deleting that partition from the guest. Packer's tart plugin moves it to
+the end of the disk: `$G/macos-resize.pkr.hcl` clones `base` into `base-next` with a 100 GB disk (`brew install
+packer`, or the binary from releases.hashicorp.com; the commands are in its header). Check `base-next`, then
+`tart delete base && tart rename base-next base` (clones already made keep running).
+
+To upgrade macOS in `base`: in the guest, `sudo softwareupdate --fetch-full-installer --full-installer-version <x.y.z>`
+(~15 min), then `echo admin | sudo "/Applications/Install macOS <name>.app/Contents/Resources/startosinstall"
+--agreetolicense --nointeraction --forcequitapps --user admin --stdinpass`, and delete the installer after. **Turn WARP
+off on the Mac** for it: with WARP on, preparing reaches 100% and then fails with "An Internet connection is required to
+install macOS" (Apple's signing servers). What `base` held survives the upgrade (apps, profiles, trusted roots, privacy
+grants); some apps' settings may not (Safari's remote automation was off after 26 to 27). A Mac updated alone needs
+nothing: an older guest boots fine.
+
 ## Checkpoints
 `vmt checkpoint` works as on Windows (SKILL.md, checkpoints): the VM's clone is kept as the tart VM `ck-<name>`, with
 `checkpoints/<name>.tart` naming it and `<name>.conf` describing it, and later VMs clone it instead of `base`. Taking

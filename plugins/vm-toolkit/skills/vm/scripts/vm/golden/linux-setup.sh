@@ -4,6 +4,8 @@
 # (Ubuntu server for ARM64, SSH on, user admin with passwordless sudo) and makes it a GNOME desktop for apps the Mac
 # built: linux-guest.sh, run in it, says what goes in (the desktop, RDM's runtime dependencies, the .NET 10 SDK to run
 # tests, the share's mount, vmt-desktop, the clipboard agent off until vmctl.sh show). Nothing is built in the guest.
+# Root CAs in <VM root>/trust/ (*.pem, *.crt: a TLS-inspecting network's, such as Cloudflare WARP's) are trusted
+# system-wide in it.
 #   linux-setup.sh [--image <OCI ref>] [--clean | --update]
 # --image: another Ubuntu (default ghcr.io/cirruslabs/ubuntu:24.04).
 # --clean: delete the existing base first. VMs already cloned from it keep running (APFS clones are independent).
@@ -21,7 +23,7 @@ while [ $# -gt 0 ]; do
     --image) IMAGE=${2:-}; shift ;;
     --clean) CLEAN=yes ;;
     --update) UPDATE=yes ;;
-    *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,14p' "$0" >&2; exit 2 ;;
   esac
   shift
 done
@@ -68,6 +70,15 @@ SSH_ASKPASS=$askpass SSH_ASKPASS_REQUIRE=force DISPLAY=none ssh -o StrictHostKey
   'mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys' < "$KEY.pub" \
   || { rm -f "$askpass"; die "could not put the key in the guest (password admin)"; }
 rm -f "$askpass"
+fi
+
+# Root CAs for linux-guest.sh to trust (it removes the copies)
+TRUST=$VM_ROOT/trust
+if ls "$TRUST"/*.pem "$TRUST"/*.crt > /dev/null 2>&1; then
+  echo "== root CAs to trust: $(cd "$TRUST" && ls *.pem *.crt 2> /dev/null | tr '\n' ' ')"
+  ssh -i "$KEY" -o UserKnownHostsFile="$known" -o BatchMode=yes "admin@$ip" 'rm -rf /tmp/vmt-trust && mkdir /tmp/vmt-trust' \
+    && scp -q -i "$KEY" -o UserKnownHostsFile="$known" -o BatchMode=yes $(ls "$TRUST"/*.pem "$TRUST"/*.crt 2> /dev/null) "admin@$ip:/tmp/vmt-trust/" \
+    || die "could not copy the root CAs of $TRUST into the guest"
 fi
 
 echo "== the desktop and what the apps need (~10 min; log: $VM_HOME/guest-setup.log)"

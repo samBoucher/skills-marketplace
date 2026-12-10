@@ -1,0 +1,407 @@
+#!/usr/bin/env bash
+# dpm-desktop-vm: DPM desktop in a throwaway macOS or Linux VM, driven from this Mac over its accessibility tree by the
+# probe in the RDM repo's DPM/tools/qa/macos-probe (macOS) or DPM/tools/qa/linux-probe (Linux, AT-SPI). Apple silicon
+# Macs only. Run it from inside a Devolutions/RDM checkout: that worktree is the one built and shared. Setup and how it
+# works: README.md beside it.
+#
+#   dpm-desktop-vm [--linux | --target macos|linux] <command>   (or DPM_VM_TARGET=linux; default macos)
+#
+#   dpm-desktop-vm up                 boot this worktree's VM, start the proxy, install the probe, check its grants
+#   dpm-desktop-vm grant              ask the VM for the probe's grants; on macOS a person turns them on in the VM's screen,
+#                             on Linux it turns accessibility on itself
+#   dpm-desktop-vm deploy             build DPM (self-contained Debug) on this Mac and copy it into the VM
+#   dpm-desktop-vm start              start that DPM in the VM on a fresh data root, with --automation
+#   dpm-desktop-vm <verb> [options]   a probe verb: tree, find, invoke, set, show, focus, click, type, key, menu, idle,
+#                                windows, pid, stop, attach. Options: --id --name --type --in --value --timeout --depth
+#                                --ids-only --extras; --secret <account> sets or types its password, --secret-user
+#                                <account> its username (neither is ever printed)
+#   dpm-desktop-vm browser-login <account>   finish the DVLS sign-in page DPM asked a browser for, in a throwaway Chrome here
+#   dpm-desktop-vm screenshot         DPM's window, copied to this Mac (prints the local path)
+#   dpm-desktop-vm vmshot             the whole VM screen (a macOS dialog over DPM shows here, not in screenshot)
+#   dpm-desktop-vm log [lines]        the end of DPM's log in the VM
+#   dpm-desktop-vm check              whether the probe has its grants in the VM (they come from the base image: README.md)
+#   dpm-desktop-vm screen             open the VM's screen on this Mac (to watch, or to turn the grants on)
+#   dpm-desktop-vm status | ssh [cmd] | down
+#
+# Env: DPM_VM_FOLDER (VM folder, default <vm root>/mcp/dpm-<worktree folder>, dpm-linux-<worktree folder> on Linux),
+# DPM_WT (the RDM worktree, default the checkout of the current folder), VMT_SCRIPTS (the vm-toolkit's scripts folder,
+# default the one this script ships in), DPM_VM_CREDS
+# (default ~/automation/creds.json). <account>: a FleetView test account or `dpm-qa.ps1 secret-set` name, else a
+# creds.json server by address or nickname (its top user), with #1, #2... or #<username> for one of its `users`.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# This script ships in the vm-toolkit (skills/vm/projects/devolutions-rdm/dpm-desktop); the worktree is the caller's.
+WT=${DPM_WT:-$(git rev-parse --show-toplevel 2> /dev/null)} || { echo "dpm-desktop-vm: run it from inside an RDM checkout (or set DPM_WT)" >&2; exit 1; }
+[ -d "$WT/DPM/tools/qa" ] || { echo "dpm-desktop-vm: $WT is not a Devolutions/RDM checkout with DPM/tools/qa (or set DPM_WT)" >&2; exit 1; }
+V=${VMT_SCRIPTS:-$(cd "$HERE/../../../scripts" && pwd)}
+TARGET=${DPM_VM_TARGET:-macos}
+case "${1:-}" in
+  --linux) TARGET=linux; shift ;;
+  --macos) TARGET=macos; shift ;;
+  --target) TARGET=${2:-}; shift 2 ;;
+esac
+EXE_NAME="Devolutions Password Manager"
+CREDS_FILE=${DPM_VM_CREDS:-$HOME/automation/creds.json}
+case "$TARGET" in
+  macos)
+    RID=osx-arm64
+    GUEST_DPM=/Users/admin/dpm
+    GUEST_PROBE_CACHE=/Users/admin/Library/Caches/dpm-qa-probe
+    PROBE_APP="$HOME/Applications/DPM QA Probe.app"
+    GUEST_PROBE_APP="/Users/admin/Applications/DPM QA Probe.app"
+    PROBE_BUILD=$WT/DPM/tools/qa/macos-probe/build.sh
+    FOLDER_PREFIX=dpm
+    PROXY_BASE=18100
+    ;;
+  linux)
+    RID=linux-arm64
+    GUEST_DPM=/home/admin/dpm
+    GUEST_PROBE_CACHE=/home/admin/.cache/dpm-qa-probe
+    PROBE_SRC=$WT/DPM/tools/qa/linux-probe/probe.py
+    GUEST_PROBE=/home/admin/.local/share/dpm-qa-probe/probe.py
+    FOLDER_PREFIX=dpm-linux
+    # Apart from the macOS ports, so a macOS and a Linux VM in the same slot can run side by side.
+    PROXY_BASE=18200
+    ;;
+  *) echo "dpm-desktop-vm: unknown target '$TARGET' (macos or linux)" >&2; exit 1 ;;
+esac
+PUBLISH=$WT/DPM/publish/vm-$RID
+
+die() { echo "dpm-desktop-vm: $*" >&2; exit 1; }
+vmt() { (cd "$WT" && bash "$V/vmt" "$@"); }
+
+[ -n "$V" ] && [ -f "$V/vmt" ] || die "no vm-toolkit scripts in $V (set VMT_SCRIPTS)"
+D=${DPM_VM_FOLDER:-$(vmt root)/mcp/$FOLDER_PREFIX-$(basename "$WT")}
+STATE=$D/dpm-vm
+
+load_env() {
+  [ -f "$D/vm/vm.env" ] || die "no VM in $D: run 'dpm-desktop-vm up'"
+  # shellcheck disable=SC1091
+  . "$D/vm/vm.env"
+  local base=(-i "$VM_HOME/id_ed25519" -o UserKnownHostsFile="$VM_KNOWN_HOSTS" -o StrictHostKeyChecking=no
+    -o LogLevel=ERROR -o ConnectTimeout=10)
+  SSH_OPTS=("${base[@]}" -p "$VM_SSH_PORT")
+  SCP_OPTS=("${base[@]}" -P "$VM_SSH_PORT")
+  PROXY_PORT=$((PROXY_BASE + VM_SLOT))
+}
+gssh() { ssh "${SSH_OPTS[@]}" "$VM_USER@$VM_SSH_HOST" "$@"; }
+kill_pidfile() { [ -f "$1" ] && kill "$(cat "$1")" 2> /dev/null; rm -f "$1"; }
+
+# --- test accounts: read on this Mac, handed over in one-use files, never printed ---------------------------------
+
+# Writes one field (password or username) of a test account to a file only this user can read, and prints its path.
+# <account> is a FleetView test account or a `dpm-qa.ps1 secret-set` keychain entry by name, else a server of
+# ~/automation/creds.json by address or nickname, with #<n> or #<username> for one of its other users.
+account_to_file() {
+  local spec=$1 field=$2 tmp
+  tmp=$(mktemp); chmod 600 "$tmp"
+  if [ -n "${FLEETVIEW_TEST_ACCOUNTS_URL:-}" ] && [ -n "${FLEETVIEW_AGENT_TOKEN:-}" ] &&
+    curl -sf -m 15 -H "Authorization: Bearer $FLEETVIEW_AGENT_TOKEN" \
+      "${FLEETVIEW_TEST_ACCOUNTS_URL%/}/$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$spec")" 2> /dev/null |
+    node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const a=JSON.parse(s);const v=process.argv[1]==="password"?a.password:a.email;if(!v)process.exit(1);process.stdout.write(v)})' "$field" > "$tmp"; then
+    :
+  elif [ "$field" = password ] && security find-generic-password -s "dpm-qa:$spec" -w 2> /dev/null | perl -pe 'chomp if eof' > "$tmp" && [ -s "$tmp" ]; then
+    :
+  elif [ "$field" = username ] && security find-generic-password -s "dpm-qa:$spec" 2> /dev/null |
+    sed -n 's/^ *"acct"<blob>="\(.*\)"$/\1/p' | perl -pe 'chomp if eof' > "$tmp" && [ -s "$tmp" ]; then
+    :
+  elif [ -f "$CREDS_FILE" ] && node - "$CREDS_FILE" "$spec" "$field" > "$tmp" << 'JS'
+const [file, spec, field] = process.argv.slice(2);
+const creds = JSON.parse(require("fs").readFileSync(file, "utf8"));
+const [server, who] = spec.split("#");
+const norm = (s) => (s || "").toLowerCase().replace(/\/+$/, "");
+const entries = Object.entries(creds);
+let found = entries.filter(([address]) => norm(address) === norm(server));
+if (!found.length) found = entries.filter(([, e]) => norm(e.nickName) === norm(server));
+if (found.length !== 1) {
+  console.error(found.length ? `'${server}' names several servers: use the address` : `no server '${server}'`);
+  process.exit(1);
+}
+const entry = found[0][1];
+const users = entry.users || [];
+const account = !who ? entry : /^\d+$/.test(who) ? users[Number(who) - 1] : [entry, ...users].find((u) => norm(u.username) === norm(who));
+if (!account || !account[field]) { console.error(`no user '${who}' on ${found[0][0]}`); process.exit(1); }
+process.stdout.write(account[field]);
+JS
+  then
+    :
+  else
+    rm -f "$tmp"; die "no test account '$spec' (FleetView, 'pwsh DPM/tools/qa/dpm-qa.ps1 secrets', or a server in $CREDS_FILE)"
+  fi
+  echo "$tmp"
+}
+
+# The same, moved into the VM for the probe, which deletes it on reading. Prints the guest path.
+account_to_guest() {
+  local local_file guest
+  local_file=$(account_to_file "$1" "$2") || exit 1
+  guest="/tmp/dpm-vm-s-$(uuidgen)"
+  gssh "umask 077; cat > '$guest'" < "$local_file"
+  rm -f "$local_file"
+  echo "$guest"
+}
+
+# --- the probe, run in the guest's desktop session ---------------------------------------------------------------
+
+# Through LaunchServices (`open`), so macOS checks the probe's own Accessibility grant, not sshd's.
+probe() {
+  local args=() secret_file="" a
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --secret | --secret-user)
+        [ $# -ge 2 ] || die "$1 needs an account"
+        secret_file=$(account_to_guest "$2" "$([ "$1" = --secret ] && echo password || echo username)") || exit 1
+        args+=(--value-file "$secret_file"); shift 2; continue ;;
+    esac
+    args+=("$1"); shift
+  done
+  a=$(printf '%q ' "${args[@]}")
+  if [ "$TARGET" = linux ]; then
+    # Over SSH, with the proxy for a DPM it starts: .NET on Linux reads only these variables, not the desktop's setting.
+    gssh "cd \$HOME; http_proxy=http://127.0.0.1:3128 https_proxy=http://127.0.0.1:3128 no_proxy=localhost,127.0.0.1,::1,.local \
+      python3 -W ignore '$GUEST_PROBE' $a; c=\$?; [ -n '$secret_file' ] && rm -f '$secret_file'; exit \$c"
+    return
+  fi
+  gssh "r=\$(mktemp -u /tmp/dpm-vm-reply-XXXXXX)
+    open -W -n -g \"\$HOME/Applications/DPM QA Probe.app\" --args --reply \$r --cwd \$HOME $a 2> /dev/null
+    [ -n '$secret_file' ] && rm -f '$secret_file'
+    [ -f \$r ] || { echo 'DPM QA Probe exited without a reply.'; exit 1; }
+    cat \$r; c=\$(cat \$r.code 2> /dev/null || echo 1); rm -f \$r \$r.code; exit \$c"
+}
+
+install_probe() {
+  local wanted built
+  if [ "$TARGET" = linux ]; then
+    wanted=$(shasum -a 256 "$PROBE_SRC" | cut -d' ' -f1)
+    if [ "$(gssh "sha256sum '$GUEST_PROBE' 2> /dev/null | cut -d' ' -f1")" != "$wanted" ]; then
+      gssh "mkdir -p '$(dirname "$GUEST_PROBE")'" && scp -q "${SCP_OPTS[@]}" "$PROBE_SRC" "$VM_USER@$VM_SSH_HOST:$GUEST_PROBE" ||
+        die "copying the probe into the VM failed"
+      echo "probe: installed in the VM"
+    else
+      echo "probe: up to date in the VM"
+    fi
+    return
+  fi
+  wanted=$(bash "$PROBE_BUILD" --hash)
+  built=$(plutil -extract DPMQAProbeSourceHash raw "$PROBE_APP/Contents/Info.plist" 2> /dev/null || true)
+  if [ "$built" != "$wanted" ]; then
+    bash "$PROBE_BUILD" || die "building DPM QA Probe failed"
+  fi
+  if [ "$(gssh "plutil -extract DPMQAProbeSourceHash raw '$GUEST_PROBE_APP/Contents/Info.plist' 2> /dev/null")" != "$wanted" ]; then
+    gssh 'mkdir -p ~/Applications'
+    rsync -a --delete -e "ssh ${SSH_OPTS[*]}" "$PROBE_APP/" "$VM_USER@$VM_SSH_HOST:Applications/DPM QA Probe.app/" ||
+      die "copying DPM QA Probe into the VM failed"
+    echo "probe: installed in the VM"
+  else
+    echo "probe: up to date in the VM"
+  fi
+}
+
+check_grants() {
+  local out code=0
+  out=$(probe check) || code=$?
+  echo "$out" | sed 's/^/probe /'
+  # A probe that could not run (SSH down, Python's GI missing) says nothing about the grants: not a pass.
+  if [ "$code" -ne 0 ]; then
+    echo "The probe check failed (exit $code): the grants are unknown."
+    return 1
+  fi
+  if echo "$out" | grep -q 'NOT granted'; then
+    if [ "$TARGET" = linux ]; then
+      echo "The probe needs accessibility on in this VM: run 'dpm-desktop-vm --linux grant' (no person needed); optionally"
+      echo "give it to the Linux base once so every VM starts with it (README.md, Linux)."
+    else
+      echo "The probe needs both grants: 'dpm-desktop-vm grant' gives them to this VM (on screen). To have every VM"
+      echo "start with them, give them to the macOS base once (README.md, one-time setup, optional step 5)."
+    fi
+    return 1
+  fi
+}
+
+# The data root of the DPM the probe started, from the probe's state in the VM.
+guest_data_root() {
+  if [ "$TARGET" = linux ]; then
+    gssh "python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[\"dataRoot\"])' '$GUEST_PROBE_CACHE/default/state.json' 2> /dev/null"
+  else
+    gssh "plutil -extract dataRoot raw '$GUEST_PROBE_CACHE/default/state.json' 2> /dev/null"
+  fi
+}
+
+# --- proxy: the VM's traffic leaves from this Mac, so Cloudflare WARP carries it -----------------------------------
+
+start_proxy() {
+  mkdir -p "$STATE"
+  kill_pidfile "$STATE/proxy.pid"; kill_pidfile "$STATE/tunnel.pid"
+  nohup node "$V/vm/proxy.mjs" "$PROXY_PORT" > "$STATE/proxy.log" 2>&1 < /dev/null &
+  echo $! > "$STATE/proxy.pid"
+  nohup ssh "${SSH_OPTS[@]}" -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 \
+    -R 3128:127.0.0.1:"$PROXY_PORT" "$VM_USER@$VM_SSH_HOST" > "$STATE/tunnel.log" 2>&1 < /dev/null &
+  echo $! > "$STATE/tunnel.pid"
+  sleep 2
+  kill -0 "$(cat "$STATE/proxy.pid")" 2> /dev/null || die "the proxy did not start: $(cat "$STATE/proxy.log")"
+  kill -0 "$(cat "$STATE/tunnel.pid")" 2> /dev/null || die "the tunnel did not start: $(cat "$STATE/tunnel.log")"
+  # The system-wide setting is what DPM (.NET) and its sign-in webview follow on macOS. On Linux .NET ignores it: the
+  # probe starts DPM with the proxy variables instead.
+  [ "$TARGET" = linux ] || gssh 'bash -s' << 'EOF'
+networksetup -listallnetworkservices | tail -n +2 | sed 's/^\*//' | while IFS= read -r s; do
+  sudo -n networksetup -setwebproxy "$s" 127.0.0.1 3128
+  sudo -n networksetup -setsecurewebproxy "$s" 127.0.0.1 3128
+  sudo -n networksetup -setproxybypassdomains "$s" localhost 127.0.0.1 "*.local" 169.254/16 192.168.64.0/24
+done
+EOF
+  local code
+  code=$(gssh 'curl -s -o /dev/null -m 15 -w "%{http_code}" -x http://127.0.0.1:3128 https://devolutions.net/') || true
+  echo "proxy: VM 127.0.0.1:3128 -> this Mac :$PROXY_PORT (devolutions.net through it: ${code:-no answer})"
+}
+
+stop_proxy() {
+  kill_pidfile "$STATE/tunnel.pid"; kill_pidfile "$STATE/proxy.pid"
+}
+
+# --- commands ------------------------------------------------------------------------------------------------------
+
+cmd_up() {
+  [ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || die "the VMs need an Apple silicon Mac"
+  for t in tart node rsync; do command -v "$t" > /dev/null || die "$t is not installed (README.md, one-time setup)"; done
+  # A clone of the base image, which holds the probe's grants.
+  [ -d "$D" ] || vmt init "$D" "$WT" --product rdm --target "$TARGET" || die "vmt init failed"
+  # --keep: no idle power-off, which would cut the proxy tunnel mid-session.
+  vmt up "$D" --keep || die "vmt up failed (a harness error: retry, or 'vmt list' for a stuck slot)"
+  load_env
+  start_proxy
+  install_probe
+  # The base gives the grants. Linux's one grant needs no person, so a base made before it still gets it here.
+  if [ "$TARGET" = linux ] && ! check_grants > /dev/null; then probe request; fi
+  check_grants || true
+  echo "ready: VM $VM_USER@$VM_SSH_HOST ($D); next: dpm-desktop-vm$([ "$TARGET" = linux ] && echo " --linux") deploy, then start"
+}
+
+cmd_grant() {
+  load_env
+  probe request
+  [ "$TARGET" = linux ] && return
+  cat << 'EOF'
+In the VM's screen ('dpm-desktop-vm screen'): click "Open System Settings" and turn DPM QA Probe on. macOS asks for the VM
+account's password: admin (the VM image's own account, not yours). macOS asks for one grant at a time, so run
+'dpm-desktop-vm grant' again for the second one, until 'dpm-desktop-vm check' says both are granted. This VM only: to have every new VM
+start with them, give them to the base once (README.md, one-time setup, optional step 5).
+EOF
+}
+
+cmd_deploy() {
+  command -v dotnet > /dev/null || die "the .NET SDK is not installed"
+  load_env
+  mkdir -p "$STATE"
+  echo "building DPM (self-contained, Debug) into $PUBLISH ..."
+  # The runtime ships with the build (the macOS VM has no .NET). Not AOT: a Debug build is quicker to iterate on, and
+  # an AOT build for Linux cannot be made on a Mac.
+  if ! dotnet publish "$WT/DPM/src/DPM.Desktop" -c Debug -r "$RID" --self-contained -p:PublishAot=false \
+    -o "$PUBLISH" > "$STATE/publish.log" 2>&1; then
+    grep -E ' error |error [A-Z]+[0-9]+' "$STATE/publish.log" | sort -u | head -20
+    die "the build failed (log: $STATE/publish.log)"
+  fi
+  if gssh "[ -f '$GUEST_PROBE_CACHE/default/state.json' ]"; then probe stop; fi
+  # On the VM's own disk: started from the shared folder, DPM takes minutes to open.
+  rsync -a --delete -e "ssh ${SSH_OPTS[*]}" "$PUBLISH/" "$VM_USER@$VM_SSH_HOST:$GUEST_DPM/" || die "copying DPM into the VM failed"
+  echo "deployed: $GUEST_DPM in the VM"
+}
+
+cmd_start() {
+  load_env
+  gssh "[ -x '$GUEST_DPM/$EXE_NAME' ]" || die "no DPM in the VM yet: run 'dpm-desktop-vm deploy'"
+  probe start --exe "$GUEST_DPM/$EXE_NAME" "$@"
+}
+
+cmd_screenshot() {
+  load_env
+  local reply remote local_png
+  reply=$(probe screenshot "$@") || { echo "$reply" >&2; exit 1; }
+  remote=$(echo "$reply" | grep -Eo '/[^ ]+\.png' | tail -1)
+  mkdir -p "$STATE/shots"
+  local_png="$STATE/shots/$(date +%Y%m%d-%H%M%S).png"
+  scp -q "${SCP_OPTS[@]}" "$VM_USER@$VM_SSH_HOST:$remote" "$local_png" || die "copying the screenshot back failed"
+  gssh "rm -f '$remote'"
+  echo "screenshot: $local_png"
+}
+
+cmd_log() {
+  load_env
+  local root
+  root=$(guest_data_root) || die "no DPM started by dpm-desktop-vm"
+  gssh "root='$root'
+    log=\$(ls -t \"\$root\"/logs/dpm.log* 2> /dev/null | head -1); [ -n \"\$log\" ] || { echo \"No log under \$root/logs yet.\"; exit 1; }
+    echo \"== \$log\"; tail -n ${1:-80} \"\$log\""
+}
+
+# DVLS signs in by device authorization: DPM (under --automation) writes the link it would open to its data root, and
+# polls the server, so the page can be finished by a throwaway browser on this Mac.
+cmd_browser_login() {
+  local spec=${1:-} extra=() url user_file pw_file root
+  [ -n "$spec" ] || die "usage: dpm-desktop-vm browser-login <account> [--method <sign-in button text>] [--headed] [--out <png>]"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --method) extra+=(-Method "$2"); shift ;;
+      --headed) extra+=(-Headed) ;;
+      --out) extra+=(-Shot "$2"); shift ;;
+      *) die "unknown option $1" ;;
+    esac
+    shift
+  done
+  command -v pwsh > /dev/null || die "PowerShell 7 is needed for the browser sign-in (brew install powershell)"
+  load_env
+  root=$(guest_data_root) || die "no DPM started by dpm-desktop-vm"
+  url=$(gssh "f='$root/automation/browser-requests.txt'; for i in \$(seq 1 60); do [ -s \"\$f\" ] && break; sleep 1; done
+    [ -s \"\$f\" ] || exit 1; grep . \"\$f\" | tail -1; cat \"\$f\" >> \"\$f.used\"; rm -f \"\$f\"") ||
+    die "DPM has not asked for a browser yet (nothing in its automation/browser-requests.txt after 60 s)"
+  user_file=$(account_to_file "$spec" username) || exit 1
+  pw_file=$(account_to_file "$spec" password) || { rm -f "$user_file"; exit 1; }
+  pwsh -NoProfile -File "$WT/DPM/tools/qa/browser-login.ps1" -Url "$url" -User "$(cat "$user_file")" -PasswordFile "$pw_file" \
+    ${extra[@]+"${extra[@]}"}
+  local code=$?
+  rm -f "$user_file" "$pw_file"
+  return $code
+}
+
+cmd_status() {
+  local p
+  for p in proxy tunnel; do
+    if [ -f "$STATE/$p.pid" ] && kill -0 "$(cat "$STATE/$p.pid")" 2> /dev/null; then echo "$p: running"; else echo "$p: stopped"; fi
+  done
+  if [ -f "$D/vm/vm.env" ] && load_env && gssh true 2> /dev/null; then
+    echo "vm: $VM_USER@$VM_SSH_HOST ($D)"
+    probe pid > /dev/null 2>&1 && echo "dpm: running (pid $(probe pid))" || echo "dpm: not started"
+  else
+    echo "vm: down ($D)"
+  fi
+}
+
+cmd_down() {
+  if [ -f "$D/vm/vm.env" ]; then
+    load_env
+    if gssh "[ -f '$GUEST_PROBE_CACHE/default/state.json' ]" 2> /dev/null; then probe stop; fi
+  fi
+  stop_proxy
+  vmt down "$D"
+}
+
+case "${1:-}" in
+  up) shift; cmd_up "$@" ;;
+  grant) cmd_grant ;;
+  check) load_env; check_grants ;;
+  deploy) cmd_deploy ;;
+  start) shift; cmd_start "$@" ;;
+  screenshot) shift; cmd_screenshot "$@" ;;
+  vmshot) vmt guest "$D" app shot ;;
+  log) shift; cmd_log "$@" ;;
+  browser-login) shift; cmd_browser_login "$@" ;;
+  status) cmd_status ;;
+  ssh) shift; load_env; gssh "$@" ;;
+  screen) vmt show "$D" ;;
+  down) cmd_down ;;
+  tree | find | invoke | set | show | focus | click | type | key | menu | idle | windows | pid | stop | attach)
+    verb=$1; shift; load_env; probe "$verb" "$@" ;;
+  "" | -h | --help | help) sed -n '2,/^set /p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command '$1' (dpm-desktop-vm help)" ;;
+esac

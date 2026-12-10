@@ -33,6 +33,10 @@ it too (the MCP server for other harnesses, e.g. a FleetView agent).
   [`skills/vm/projects/`](plugins/vm-toolkit/skills/vm/projects/), picked by the repo's `origin`. Today: Devolutions/RDM
   (RDM on Windows and macOS, Devolutions Console on Windows). Contract:
   [references/products.md](plugins/vm-toolkit/skills/vm/references/products.md).
+- **DPM launchers:** DPM desktop (`dpm-desktop-vm`, driven over its accessibility tree) and the DPM browser extension
+  with RDM (`dpm-vm`: Chrome, Firefox and Safari in the VM, tunnelled to the Mac's automation), in
+  [`projects/devolutions-rdm/`](plugins/vm-toolkit/skills/vm/projects/devolutions-rdm/); setup and use in each folder's
+  README.md.
 - **Per machine:** `~/.vm-toolkit/config.sh` (VM root, CPUs, RAM, slots, building on the Mac) and the golden VM image
   ([references/vm-setup.md](plugins/vm-toolkit/skills/vm/references/vm-setup.md); macOS:
   [references/vm-setup-macos.md](plugins/vm-toolkit/skills/vm/references/vm-setup-macos.md)).

@@ -13,9 +13,23 @@
 # - the hostname devolutions-vm: RDM shows its Dev only menu on a machine named *DEVOLUTIONS* (as the Windows and macOS
 #   launch scripts turn it on);
 # - admin elevates (pkexec) without a prompt, as it sudoes;
-# - SSH by key only (the image's password is public).
+# - SSH by key only (the image's password is public);
+# - the root CAs linux-setup.sh copied to /tmp/vmt-trust (<VM root>/trust/ on the Mac: a TLS-inspecting network's, such
+#   as Cloudflare WARP's), trusted system-wide: curl, apt over HTTPS, .NET (OpenSSL's store). Chrome and Firefox keep
+#   stores of their own (NSS);
+# - xdg-utils: apps open a browser with xdg-open (RDM's Devolutions Server sign-in fails without it).
 set -eux
 export DEBIAN_FRONTEND=noninteractive
+
+# Root CAs first, so the HTTPS steps below already go through an inspecting network
+if ls /tmp/vmt-trust/* > /dev/null 2>&1; then
+  for f in /tmp/vmt-trust/*; do
+    n=$(basename "$f"); n=${n%.*}
+    sudo install -m 644 "$f" "/usr/local/share/ca-certificates/$n.crt"
+  done
+  sudo update-ca-certificates
+  rm -rf /tmp/vmt-trust
+fi
 
 # Updates: none while a clone lives minutes (apt's timers would also hold dpkg's lock against the steps below)
 sudo systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer 2> /dev/null || true
@@ -39,7 +53,7 @@ sudo apt-get update -q
 # libwebkit2gtk-4.1-0, ca-certificates, libsecret-1-0, libudev1, xwayland; gnome-keyring, fuse3, libfido2-1.
 sudo apt-get install -y -q --no-install-recommends \
   ubuntu-desktop-minimal gdm3 gnome-shell gnome-terminal nautilus xwayland spice-vdagent \
-  libwebkit2gtk-4.1-0 libsecret-1-0 libudev1 ca-certificates gnome-keyring fuse3 libfido2-1 \
+  libwebkit2gtk-4.1-0 libsecret-1-0 libudev1 ca-certificates gnome-keyring fuse3 libfido2-1 xdg-utils \
   dotnet-sdk-10.0
 # What the desktop brought and a test VM never wants: update prompts, the first-run wizard
 sudo apt-get purge -y -q update-notifier gnome-initial-setup unattended-upgrades 2> /dev/null || true
