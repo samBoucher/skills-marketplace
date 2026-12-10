@@ -23,9 +23,19 @@ claude plugin install vm-toolkit@xfortin-skills-marketplace
 alias dpm-vm='bash "$(ls -d ~/.claude/plugins/cache/*/vm-toolkit/*/skills/vm | sort -V | tail -1)/projects/devolutions-rdm/dpm-extension/dpm-vm"'
 ```
 
-Run it from inside an RDM worktree (or set `DPM_WT`): the VM shares that worktree, RDM runs from it, and the extension
-build is taken from its `DPMBrowserExtension/dist/`. DPM desktop has its own launcher:
-[../dpm-desktop/README.md](../dpm-desktop/README.md).
+DPM desktop has its own launcher: [../dpm-desktop/README.md](../dpm-desktop/README.md).
+
+## Requirements: an RDM checkout
+
+Run `dpm-vm` from inside a checkout or worktree of the RDM repo, or point `DPM_WT` at one: it stops without one. The
+plugin brings only the launcher; the RDM repo brings what it runs and what drives it:
+
+- **the builds.** The VM shares that worktree, and RDM runs from its build for the target. The extension builds in
+  `DPMBrowserExtension/dist/` (`chrome-mv3`, `firefox`, `safari`) are copied into the VM at each start.
+- **the utils scripts.** `DPMBrowserExtension/automation` runs on the Mac and reaches the VM's browser through the
+  launcher's tunnels: the `pnpm automation` setups that sign the extension in to a workspace, the real toolbar popup,
+  typing a credential. Its `datasource-utils` scripts create the test data the extension reads. The tunnel ports are
+  the ones `automation/lib/vm.ts` expects.
 
 ## Everyday use
 

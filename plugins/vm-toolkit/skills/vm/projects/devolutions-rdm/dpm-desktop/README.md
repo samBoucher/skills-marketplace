@@ -32,14 +32,25 @@ claude plugin install vm-toolkit@xfortin-skills-marketplace
 
 (or, inside Claude Code, `/plugin marketplace add xfortin-devolutions/skills-marketplace` then
 `/plugin install vm-toolkit@xfortin-skills-marketplace`). `claude plugin update vm-toolkit@xfortin-skills-marketplace`
-takes a newer version. The script finds the toolkit's other scripts beside it; it builds and shares the RDM worktree
-you run it from (`DPM_WT` for another one). An alias for the newest installed version (in your shell profile):
+takes a newer version. The script finds the toolkit's other scripts beside it. An alias for the newest installed
+version (in your shell profile):
 
 ```bash
 alias dpm-desktop-vm='bash "$(ls -d ~/.claude/plugins/cache/*/vm-toolkit/*/skills/vm | sort -V | tail -1)/projects/devolutions-rdm/dpm-desktop/dpm-desktop-vm"'
 ```
 
 With a clone of the marketplace instead: `alias dpm-desktop-vm='bash <clone>/plugins/vm-toolkit/skills/vm/projects/devolutions-rdm/dpm-desktop/dpm-desktop-vm'`.
+
+## Requirements: an RDM checkout
+
+Run `dpm-desktop-vm` from inside a checkout or worktree of the RDM repo, or point `DPM_WT` at one: it stops without
+one. The plugin brings only the launcher; the RDM repo brings what it runs and what drives it:
+
+- **the build.** `deploy` publishes that worktree's `DPM/src/DPM.Desktop` on the Mac and copies it into the VM, so the
+  VM runs the change you are testing.
+- **the utils scripts.** `DPM/tools/qa` holds what drives DPM from the Mac: the QA probe that reads and presses its
+  automation ids (`macos-probe`, built once into `~/Applications`, and `linux-probe`), `browser-login.ps1` that
+  completes the sign-in page DPM hands to a browser, and `dpm-qa.ps1` for the test accounts.
 
 ## One-time setup (Mac)
 
