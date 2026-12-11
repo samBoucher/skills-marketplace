@@ -112,6 +112,9 @@ the WARP root in the machine's trusted roots. `up` differs from the steps above 
   the version of Playwright's build on the Mac. Downloaded once into `<vm root>/windows/dpm-cache/`, unpacked as
   `~\cft` in each new VM. It reads native messaging hosts from Chrome's own registry key, where RDM registers its host
   at start: no copy into the profile.
+- **Chrome runs with `--no-sandbox`.** Sandboxed under x64 emulation, about one new Chrome process in four crashed
+  (`0xc0000008` in `ntdll`), and with it the tab a script had just opened ("Target crashed"); without the sandbox, 48
+  setups in a row passed, the first one after `up` included.
 - **Firefox**: Mozilla's Windows ARM64 installer, downloaded on the first `dpm-vm --windows firefox` and installed
   silently as `~\firefox`. Its prefs are the macOS ones; enterprise roots reads the Windows store, which holds WARP's.
 - **Copies** go as a tar over `scp` (the guest has no rsync): the extension builds into `~\ext` and `~\ext-firefox`.

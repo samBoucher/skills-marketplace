@@ -322,8 +322,10 @@ if (-not (Test-Path "$P\Default\Preferences")) {
     Set-Content "$P\Default\Preferences" '{"extensions":{"pinned_extensions":["neimonjjffhehnojilepgfejkneaidmo"]}}'
 }
 # --hide-crash-restore-bubble: a restart stops the previous Chrome by force, which it otherwise reports at the next start.
+# --no-sandbox: under x64 emulation, sandboxed, about one new Chrome process in four crashed (0xc0000008 in ntdll),
+# taking the tab a script had just opened with it; unsandboxed, none did in 48 setups. A test browser on a throwaway VM.
 Start-Process "$HOME\cft\chrome.exe" -ArgumentList '--remote-debugging-port=9333', "--user-data-dir=`"$P`"", '--no-first-run',
-    '--no-default-browser-check', '--hide-crash-restore-bubble', "--disable-extensions-except=`"$ext`"", "--load-extension=`"$ext`"", 'about:blank'
+    '--no-default-browser-check', '--hide-crash-restore-bubble', '--no-sandbox', "--disable-extensions-except=`"$ext`"", "--load-extension=`"$ext`"", 'about:blank'
 EOF
   } | wdesk 60 || die "Chrome did not start"
   for i in $(seq 1 90); do
